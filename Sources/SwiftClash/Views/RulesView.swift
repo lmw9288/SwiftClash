@@ -5,6 +5,7 @@ struct RulesView: View {
     @Bindable var state: AppState
     @FocusState private var isActiveSearchFocused: Bool
     @State private var showAddSheet = false
+    @State private var showBatchAddSheet = false
     @State private var editingRule: CustomRule?
     @State private var showAddGroupSheet = false
     @State private var editingGroup: CustomProxyGroup?
@@ -46,8 +47,17 @@ struct RulesView: View {
             CustomRuleEditorSheet(
                 existing: nil,
                 availableTargets: availableTargets,
+                runningProcesses: state.runningAppProcessNames(),
                 onSave: { rule in
                     Task { await state.addCustomRule(rule) }
+                }
+            )
+        }
+        .sheet(isPresented: $showBatchAddSheet) {
+            BatchAddRulesSheet(
+                availableTargets: availableTargets,
+                onSave: { rules in
+                    Task { await state.addBatchCustomRules(rules) }
                 }
             )
         }
@@ -55,6 +65,7 @@ struct RulesView: View {
             CustomRuleEditorSheet(
                 existing: rule,
                 availableTargets: availableTargets,
+                runningProcesses: state.runningAppProcessNames(),
                 onSave: { updated in
                     Task { await state.updateCustomRule(updated) }
                 }
@@ -327,6 +338,29 @@ struct RulesView: View {
                         maxWidth: 190
                     )
                 }
+                Menu {
+                    ForEach(RuleTemplate.allCases) { template in
+                        Button {
+                            Task { await state.applyRuleTemplate(template) }
+                        } label: {
+                            Label(template.displayName, systemImage: template.systemImage)
+                        }
+                    }
+                } label: {
+                    Label("分流模板", systemImage: "square.stack.3d.up")
+                }
+                .controlSize(.small)
+                .fixedSize()
+                .help("一键追加常用分流规则模板")
+
+                Button {
+                    showBatchAddSheet = true
+                } label: {
+                    Label("批量添加", systemImage: "text.badge.plus")
+                }
+                .controlSize(.small)
+                .help("每行一条域名、IP 段或完整 Clash 规则")
+
                 Button {
                     showAddSheet = true
                 } label: {
@@ -656,9 +690,82 @@ private struct CustomProxyGroupEditorSheet: View {
     }
 }
 
+private struct BatchAddRulesSheet: View {
+    let availableTargets: [String]
+    let onSave: ([CustomRule]) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var defaultType: CustomRuleType = .domainSuffix
+    @State private var defaultTarget = "DIRECT"
+    @State private var noResolve = false
+
+    private var parsedRules: [CustomRule] {
+        BatchRuleParser.parse(
+            text: text,
+            defaultType: defaultType,
+            defaultTarget: defaultTarget,
+            noResolve: noResolve
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("批量添加优先规则")
+                .font(.headline)
+
+            Text("每行输入一个域名/IP（按下方默认类型与目标生成），或直接粘贴完整 Clash 规则（如 DOMAIN-SUFFIX,foo.com,DIRECT）。# 开头为注释。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 12) {
+                Picker("默认类型", selection: $defaultType) {
+                    ForEach(CustomRuleType.allCases.filter { $0 != .raw }) { item in
+                        Text("\(item.displayName)").tag(item)
+                    }
+                }
+                Picker("默认目标", selection: $defaultTarget) {
+                    ForEach(availableTargets, id: \.self) { t in
+                        Text(t).tag(t)
+                    }
+                }
+                if defaultType.supportsNoResolve {
+                    Toggle("no-resolve", isOn: $noResolve)
+                        .fixedSize()
+                }
+            }
+
+            TextEditor(text: $text)
+                .font(.system(.caption, design: .monospaced))
+                .frame(height: 190)
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.25)))
+
+            HStack {
+                Text("将解析 \(parsedRules.count) 条规则（自动跳过空行、注释与重复项）")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("取消") { dismiss() }
+                Button("添加并应用") {
+                    onSave(parsedRules)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(parsedRules.isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(width: 560)
+        .onAppear {
+            defaultTarget = availableTargets.first ?? "DIRECT"
+        }
+    }
+}
+
 private struct CustomRuleEditorSheet: View {
     let existing: CustomRule?
     let availableTargets: [String]
+    let runningProcesses: [String]
     let onSave: (CustomRule) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -679,14 +786,26 @@ private struct CustomRuleEditorSheet: View {
                     }
                 }
 
-                TextField(
-                    type == .raw
-                        ? "完整规则（例如 AND,((PROCESS-NAME,foo),(NETWORK,udp)),REJECT）"
-                        : "匹配内容（例如 claude.ai / WeChat）",
-                    text: $payload
-                )
-                .onSubmit {
-                    saveAndDismiss()
+                HStack(spacing: 8) {
+                    TextField(
+                        type == .raw
+                            ? "完整规则（例如 AND,((PROCESS-NAME,foo),(NETWORK,udp)),REJECT）"
+                            : (type == .processName ? "进程名（例如 Antigravity / curl）" : "匹配内容（例如 claude.ai / 10.0.0.0/8）"),
+                        text: $payload
+                    )
+                    .onSubmit {
+                        saveAndDismiss()
+                    }
+                    if type == .processName && !runningProcesses.isEmpty {
+                        Menu("从运行中 App 选择") {
+                            ForEach(runningProcesses, id: \.self) { proc in
+                                Button(proc) {
+                                    payload = proc
+                                }
+                            }
+                        }
+                        .fixedSize()
+                    }
                 }
 
                 if type != .raw {

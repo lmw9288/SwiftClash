@@ -78,15 +78,27 @@ struct ConnectionsView: View {
         return list
     }
 
+    private var filteredProcessGroups: [ProcessConnectionGroup] {
+        ConnectionAggregator.groupByProcess(filteredConnections)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 SCSearchField(
                     placeholder: "搜索域名 / 进程 / 规则...",
                     text: $state.connectionSearchText,
-                    maxWidth: 240,
+                    maxWidth: 220,
                     focus: $isSearchFocused
                 )
+
+                Picker("视图", selection: $state.connectionViewModeRaw) {
+                    Text("明细").tag("detail")
+                    Text("按应用").tag("byApp")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 112)
 
                 Picker("筛选", selection: Binding(
                     get: { routeFilter },
@@ -98,7 +110,7 @@ struct ConnectionsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 150)
+                .frame(width: 140)
 
                 Picker("排序", selection: Binding(
                     get: { sortMode },
@@ -109,9 +121,17 @@ struct ConnectionsView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 82)
+                .frame(width: 78)
 
                 Spacer()
+
+                Button {
+                    Task { await state.runNetworkDiagnostics() }
+                } label: {
+                    Image(systemName: "stethoscope")
+                }
+                .controlSize(.small)
+                .help("一键网络诊断")
 
                 Button {
                     state.isConnectionsPaused.toggle()
@@ -142,6 +162,15 @@ struct ConnectionsView: View {
                     systemImage: "arrow.left.arrow.right",
                     description: Text("产生网络请求后，右键任意连接即可一键指定策略组或直连。")
                 )
+            } else if state.connectionViewModeRaw == "byApp" {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(filteredProcessGroups) { group in
+                            processGroupCard(group)
+                        }
+                    }
+                    .padding(14)
+                }
             } else {
                 Table(filteredConnections) {
                     TableColumn("目标主机") { conn in
@@ -168,10 +197,12 @@ struct ConnectionsView: View {
                     .width(min: 110, ideal: 160)
 
                     TableColumn("代理链") { conn in
-                        Text(conn.chainSummary)
-                            .lineLimit(1)
-                            .font(.caption)
-                            .contextMenu { connectionContextMenu(conn) }
+                        SCBadgePill(
+                            text: conn.chainSummary,
+                            color: chainBadgeColor(conn.chains)
+                        )
+                        .lineLimit(1)
+                        .contextMenu { connectionContextMenu(conn) }
                     }
                     .width(min: 120, ideal: 180)
 
@@ -230,9 +261,87 @@ struct ConnectionsView: View {
         }
     }
 
+    private func chainBadgeColor(_ chains: [String]) -> Color {
+        if chains.contains("REJECT") { return .red }
+        if chains.contains("DIRECT") { return .green }
+        return .accentColor
+    }
+
+    private func processGroupCard(_ group: ProcessConnectionGroup) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Image(systemName: "app.dashed")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Text(group.process)
+                    .font(.headline)
+                    .lineLimit(1)
+                SCBadgePill(text: "\(group.connectionCount) 连接")
+
+                Spacer()
+
+                HStack(spacing: 10) {
+                    Text("↑ \(ByteFormatter.formatBytes(group.totalUpload))")
+                        .foregroundStyle(SCTheme.uploadColor)
+                    Text("↓ \(ByteFormatter.formatBytes(group.totalDownload))")
+                        .foregroundStyle(SCTheme.downloadColor)
+                }
+                .font(.system(size: 11, design: .monospaced))
+
+                if group.process != "-" {
+                    Menu("分流此应用") {
+                        ForEach(availableTargets, id: \.self) { target in
+                            Button(target) {
+                                Task { await state.addQuickRuleFromConnection(host: group.process, target: target, type: .processName) }
+                            }
+                        }
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+
+                Button("断开全部", role: .destructive) {
+                    let ids = group.connectionIds
+                    Task {
+                        for id in ids {
+                            await state.closeConnection(id: id)
+                        }
+                        state.showToast("已断开 \(group.process) 的 \(ids.count) 条连接")
+                    }
+                }
+                .controlSize(.small)
+            }
+
+            HStack(spacing: 6) {
+                ForEach(group.chains.prefix(3), id: \.self) { chain in
+                    SCBadgePill(
+                        text: chain,
+                        color: chain.contains("REJECT") ? .red : (chain.contains("DIRECT") ? .green : .accentColor)
+                    )
+                }
+                if !group.topHosts.isEmpty {
+                    Text(group.topHosts.joined(separator: " · "))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: SCTheme.cardRadius).fill(SCTheme.cardSurface))
+        .overlay(RoundedRectangle(cornerRadius: SCTheme.cardRadius).strokeBorder(SCTheme.hairline, lineWidth: 0.75))
+    }
+
     @ViewBuilder
     private func connectionContextMenu(_ conn: MihomoConnection) -> some View {
         let host = conn.displayHost
+        let proc = conn.displayProcess
+        if host != "-" || proc != "-" {
+            Button("用规则测试器诊断") {
+                state.diagnoseInRuleTester(host: host, process: proc)
+            }
+            Divider()
+        }
         if host != "-" {
             Menu("域名走指定策略组") {
                 ForEach(availableTargets, id: \.self) { target in
@@ -248,7 +357,6 @@ struct ConnectionsView: View {
             }
         }
 
-        let proc = conn.displayProcess
         if proc != "-" {
             Divider()
             Menu("进程 (\(proc)) 走指定策略组") {
