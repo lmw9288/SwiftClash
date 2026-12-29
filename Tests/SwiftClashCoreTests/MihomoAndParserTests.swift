@@ -321,6 +321,20 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertTrue(state.customProxyGroups.isEmpty)
         XCTAssertTrue(state.settings.favoriteProxies.isEmpty)
         XCTAssertEqual(state.settings.profileAutoUpdateHours, 0)
+        XCTAssertFalse(state.settings.silentLaunch)
+        XCTAssertFalse(state.settings.showInDock)
+        XCTAssertTrue(state.settings.hideInfoNodes)
+    }
+
+    func testProxyNodeClassifierDetectsInfoNodes() {
+        XCTAssertTrue(ProxyNodeClassifier.isInfoNode("剩余流量：158.12 GB"))
+        XCTAssertTrue(ProxyNodeClassifier.isInfoNode("距离下次重置剩余：4 天"))
+        XCTAssertTrue(ProxyNodeClassifier.isInfoNode("套餐到期：2027-02-01"))
+        XCTAssertTrue(ProxyNodeClassifier.isInfoNode("如果很少节点可用，去官网更新软件"))
+        XCTAssertTrue(ProxyNodeClassifier.isInfoNode("建议每天更新一次订阅"))
+        XCTAssertFalse(ProxyNodeClassifier.isInfoNode("美国洛杉矶-1|联通优化"))
+        XCTAssertFalse(ProxyNodeClassifier.isInfoNode("2x专线-新加坡-3"))
+        XCTAssertFalse(ProxyNodeClassifier.isInfoNode("香港原生IP-1|勿跑大流量"))
     }
 
     func testMihomoRuntimeConfigAndHelperCredentialsDecoding() throws {

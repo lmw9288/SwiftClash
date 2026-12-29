@@ -267,6 +267,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var closeConnectionsOnProxySwitch: Bool
     public var favoriteProxies: [String]
     public var profileAutoUpdateHours: Int
+    public var silentLaunch: Bool
+    public var showInDock: Bool
+    public var hideInfoNodes: Bool
     public var customMihomoPath: String
     public var delayTestURL: String
     public var delayTestTimeoutMs: Int
@@ -301,6 +304,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         closeConnectionsOnProxySwitch: Bool = true,
         favoriteProxies: [String] = [],
         profileAutoUpdateHours: Int = 0,
+        silentLaunch: Bool = false,
+        showInDock: Bool = false,
+        hideInfoNodes: Bool = true,
         customMihomoPath: String = "",
         delayTestURL: String = "https://www.gstatic.com/generate_204",
         delayTestTimeoutMs: Int = 5000
@@ -322,6 +328,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.closeConnectionsOnProxySwitch = closeConnectionsOnProxySwitch
         self.favoriteProxies = favoriteProxies
         self.profileAutoUpdateHours = profileAutoUpdateHours
+        self.silentLaunch = silentLaunch
+        self.showInDock = showInDock
+        self.hideInfoNodes = hideInfoNodes
         self.customMihomoPath = customMihomoPath
         self.delayTestURL = delayTestURL
         self.delayTestTimeoutMs = delayTestTimeoutMs
@@ -346,6 +355,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.closeConnectionsOnProxySwitch = try c.decodeIfPresent(Bool.self, forKey: .closeConnectionsOnProxySwitch) ?? true
         self.favoriteProxies = try c.decodeIfPresent([String].self, forKey: .favoriteProxies) ?? []
         self.profileAutoUpdateHours = try c.decodeIfPresent(Int.self, forKey: .profileAutoUpdateHours) ?? 0
+        self.silentLaunch = try c.decodeIfPresent(Bool.self, forKey: .silentLaunch) ?? false
+        self.showInDock = try c.decodeIfPresent(Bool.self, forKey: .showInDock) ?? false
+        self.hideInfoNodes = try c.decodeIfPresent(Bool.self, forKey: .hideInfoNodes) ?? true
         self.customMihomoPath = try c.decodeIfPresent(String.self, forKey: .customMihomoPath) ?? ""
         self.delayTestURL = try c.decodeIfPresent(String.self, forKey: .delayTestURL) ?? "https://www.gstatic.com/generate_204"
         self.delayTestTimeoutMs = try c.decodeIfPresent(Int.self, forKey: .delayTestTimeoutMs) ?? 5000
@@ -564,6 +576,34 @@ public enum ProxyRegion: String, CaseIterable, Identifiable, Sendable {
         case .europe: return "🇪🇺"
         case .other: return "🌐"
         }
+    }
+}
+
+public enum ProxyNodeClassifier {
+    private static let infoKeywords: [String] = [
+        "剩余流量",
+        "套餐到期",
+        "距离下次重置",
+        "重置剩余",
+        "流量重置",
+        "过期时间",
+        "去官网",
+        "更新软件",
+        "更新一次订阅",
+        "最新网址",
+        "失联",
+        "公告",
+        "通知",
+        "expire",
+        "traffic",
+        "remaining"
+    ]
+
+    /// Detects airport status/banner pseudo-nodes (traffic, expiry, announcements)
+    /// so they can be hidden from lists and skipped during speed tests.
+    public static func isInfoNode(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return infoKeywords.contains { lower.contains($0) }
     }
 }
 
