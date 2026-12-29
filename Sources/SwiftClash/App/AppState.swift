@@ -18,7 +18,7 @@ public struct ExitIPInfo: Equatable, Sendable {
     public var flagEmoji: String {
         let base: UInt32 = 127397
         let upper = countryCode.uppercased()
-        guard upper.count == 2 else { return "🌐" }
+        guard upper.count == 2, upper != "TW" else { return upper == "TW" ? "🌏" : "🌐" }
         let scalars = upper.unicodeScalars.compactMap { UnicodeScalar(base + $0.value) }
         guard scalars.count == 2 else { return "🌐" }
         return String(String.UnicodeScalarView(scalars))
@@ -1018,41 +1018,56 @@ public final class AppState {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
-        do {
-            if let url = URL(string: "http://ip-api.com/json/?fields=status,query,countryCode,city,country") {
+        let providers: [(url: String, parse: ([String: Any]) -> ExitIPInfo?)] = [
+            ("https://get.geojs.io/v1/ip/geo.json", { obj in
+                guard let ip = obj["ip"] as? String, !ip.isEmpty else { return nil }
+                let cc = (obj["country_code"] as? String) ?? ""
+                let city = (obj["city"] as? String) ?? ""
+                let country = (obj["country"] as? String) ?? ""
+                let location = [city, country].filter { !$0.isEmpty }.joined(separator: ", ")
+                return ExitIPInfo(ip: ip, countryCode: cc, location: location)
+            }),
+            ("https://ifconfig.co/json", { obj in
+                guard let ip = obj["ip"] as? String, !ip.isEmpty else { return nil }
+                let cc = (obj["country_iso"] as? String) ?? ""
+                let city = (obj["city"] as? String) ?? ""
+                let country = (obj["country"] as? String) ?? ""
+                let location = [city, country].filter { !$0.isEmpty }.joined(separator: ", ")
+                return ExitIPInfo(ip: ip, countryCode: cc, location: location)
+            }),
+            ("https://api.country.is/", { obj in
+                guard let ip = obj["ip"] as? String, !ip.isEmpty else { return nil }
+                let cc = (obj["country"] as? String) ?? ""
+                return ExitIPInfo(ip: ip, countryCode: cc, location: cc)
+            }),
+            ("https://api.ipify.org?format=json", { obj in
+                guard let ip = obj["ip"] as? String, !ip.isEmpty else { return nil }
+                return ExitIPInfo(ip: ip, countryCode: "", location: "")
+            })
+        ]
+
+        var lastError: Error?
+        for provider in providers {
+            guard let url = URL(string: provider.url) else { continue }
+            do {
                 let (data, response) = try await session.data(from: url)
                 if let http = response as? HTTPURLResponse, http.statusCode == 200,
                    let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   (obj["status"] as? String) == "success",
-                   let ip = obj["query"] as? String, !ip.isEmpty {
-                    let cc = (obj["countryCode"] as? String) ?? ""
-                    let city = (obj["city"] as? String) ?? ""
-                    let country = (obj["country"] as? String) ?? ""
-                    let location = [city, country].filter { !$0.isEmpty }.joined(separator: ", ")
-                    let info = ExitIPInfo(ip: ip, countryCode: cc, location: location)
+                   let info = provider.parse(obj) {
                     exitIP = info
                     errorBanner = nil
                     showToast("当前出口: \(info.displaySummary)")
                     return
                 }
+            } catch {
+                lastError = error
             }
+        }
 
-            if let fallbackURL = URL(string: "https://api.ipify.org?format=json") {
-                let (data, response) = try await session.data(from: fallbackURL)
-                if let http = response as? HTTPURLResponse, http.statusCode == 200,
-                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let ip = obj["ip"] as? String, !ip.isEmpty {
-                    let info = ExitIPInfo(ip: ip, countryCode: "", location: "")
-                    exitIP = info
-                    errorBanner = nil
-                    showToast("当前出口: \(info.displaySummary)")
-                    return
-                }
-            }
-
+        if let lastError {
+            errorBanner = "查询出口 IP 失败: \(lastError.localizedDescription)"
+        } else {
             errorBanner = "未能获取出口 IP，请稍后重试"
-        } catch {
-            errorBanner = "查询出口 IP 失败: \(error.localizedDescription)"
         }
     }
 

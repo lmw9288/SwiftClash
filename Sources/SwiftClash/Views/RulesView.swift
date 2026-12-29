@@ -456,6 +456,7 @@ struct RulesView: View {
                         }
                     }
                     .controlSize(.small)
+                    .fixedSize()
                     Spacer()
                     Button("校验并热重载") {
                         Task { await state.applyConfigAndReload() }

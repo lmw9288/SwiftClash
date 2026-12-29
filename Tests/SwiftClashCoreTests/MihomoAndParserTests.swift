@@ -242,6 +242,7 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertEqual(ProxyRegionClassifier.classify("TW Taipei"), .taiwan)
         XCTAssertEqual(ProxyRegionClassifier.classify("US-West-02"), .unitedStates)
         XCTAssertEqual(ProxyRegionClassifier.classify("August Node"), .other)
+        XCTAssertEqual(ProxyRegionClassifier.classify("剩余流量：158.12 GB"), .other)
         XCTAssertEqual(ProxyRegionClassifier.classify("DIRECT"), .other)
 
         let nodes: [String: MihomoProxyNode] = [

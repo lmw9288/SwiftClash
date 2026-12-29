@@ -570,7 +570,7 @@ public enum ProxyRegion: String, CaseIterable, Identifiable, Sendable {
         case .hongKong: return "🇭🇰"
         case .singapore: return "🇸🇬"
         case .japan: return "🇯🇵"
-        case .taiwan: return "🇹🇼"
+        case .taiwan: return "🌏"
         case .unitedStates: return "🇺🇸"
         case .korea: return "🇰🇷"
         case .europe: return "🇪🇺"
@@ -616,7 +616,7 @@ public enum ProxyRegionClassifier {
         (.taiwan, ["🇹🇼", "台湾", "台北", "高雄", "taiwan", "taipei"], ["tw"]),
         (.unitedStates, ["🇺🇸", "美国", "洛杉矶", "圣克拉拉", "圣何塞", "凤凰城", "西雅图", "纽约", "芝加哥", "硅谷", "达拉斯", "united states", "los angeles", "san jose", "seattle", "phoenix", "silicon valley", "new york"], ["us", "usa"]),
         (.korea, ["🇰🇷", "韩国", "首尔", "korea", "seoul"], ["kr"]),
-        (.europe, ["🇬🇧", "🇩🇪", "🇫🇷", "🇳🇱", "🇪🇺", "英国", "伦敦", "德国", "法兰克福", "法国", "巴黎", "荷兰", "阿姆斯特丹", "瑞士", "欧洲", "united kingdom", "london", "germany", "frankfurt", "france", "paris", "netherlands", "amsterdam", "europe"], ["uk", "gb", "de", "fr", "nl"])
+        (.europe, ["🇬🇧", "🇩🇪", "🇫🇷", "🇳🇱", "🇪🇺", "英国", "伦敦", "德国", "法兰克福", "法国", "巴黎", "荷兰", "阿姆斯特丹", "瑞士", "欧洲", "united kingdom", "london", "germany", "frankfurt", "france", "paris", "netherlands", "amsterdam", "europe"], ["uk", "de", "fr", "nl"])
     ]
 
     public static func classify(_ name: String) -> ProxyRegion {

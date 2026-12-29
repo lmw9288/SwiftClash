@@ -102,6 +102,7 @@ struct ProxiesView: View {
                         )
                     }
                     .controlSize(.small)
+                    .fixedSize()
                     .help("排序、隐藏超时与切换策略")
 
                     if !state.orderedGroupNames.isEmpty {
