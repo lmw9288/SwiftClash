@@ -9,6 +9,7 @@ struct PopoverView: View {
 
     @State private var expandedGroups: Set<String> = []
     @State private var searchText = ""
+    @State private var selectedRegion: ProxyRegion? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,10 +27,13 @@ struct PopoverView: View {
                     modePickerSection
                     quickToggleCards
                     compactStatusStrip
-                    if !favoriteEntries.isEmpty {
-                        popoverFavoritesBar
+                    if !favoriteEntries.isEmpty || !recentEntries.isEmpty {
+                        popoverQuickSwitchBar
                     }
                     popoverSearchBar
+                    if availableRegionCounts.count >= 2 {
+                        popoverRegionFilterBar
+                    }
                     proxyGroupsSection
                 }
                 .padding(12)
@@ -49,11 +53,21 @@ struct PopoverView: View {
             Divider()
             footerSection
         }
-        .frame(width: 400, height: 600)
+        .frame(width: 400, height: 580)
         .onAppear {
-            if expandedGroups.isEmpty, let first = state.orderedGroupNames.first {
-                expandedGroups.insert(first)
-            }
+            initializeExpandedGroupIfNeeded()
+        }
+        .onChange(of: state.orderedGroupNames) { _, _ in
+            initializeExpandedGroupIfNeeded()
+        }
+    }
+
+    private func initializeExpandedGroupIfNeeded() {
+        guard expandedGroups.isEmpty, !state.orderedGroupNames.isEmpty else { return }
+        let target = state.orderedGroupNames.first { $0 != "GLOBAL" && (state.proxyNodes[$0]?.isSelectable ?? false) }
+            ?? state.orderedGroupNames.first
+        if let target {
+            expandedGroups.insert(target)
         }
     }
 
@@ -279,6 +293,23 @@ struct PopoverView: View {
                     }
                 }
                 .menuStyle(.borderlessButton)
+
+                if let profile = state.activeProfile, profile.isRemote {
+                    Button {
+                        Task { await state.refreshProfile(profile) }
+                    } label: {
+                        if state.isRefreshingProfile {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(state.isRefreshingProfile)
+                    .help("更新当前订阅")
+                }
             }
 
             Spacer(minLength: 4)
@@ -329,147 +360,175 @@ struct PopoverView: View {
         state.settings.favoriteProxies.filter { state.proxyNodes[$0] != nil }
     }
 
-    private var popoverFavoritesBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                Image(systemName: "star.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.yellow)
-                ForEach(favoriteEntries, id: \.self) { name in
-                    let node = state.proxyNodes[name]
-                    let isSelected = primarySelectableGroup.flatMap { state.proxyNodes[$0]?.now } == name
-                    let region = ProxyRegionClassifier.classify(name)
-                    Button {
-                        if let group = primarySelectableGroup {
-                            Task { await state.selectProxy(group: group, node: name) }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("\(region.flag) \(name)")
-                                .font(.caption2.weight(isSelected ? .semibold : .regular))
-                                .lineLimit(1)
-                            if let delay = node?.latestDelay, delay > 0 {
-                                Text("\(delay)ms")
-                                    .font(.system(size: 9.5, design: .monospaced))
-                                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : .secondary)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(isSelected ? Color.accentColor : SCTheme.subtleSurface))
-                        .overlay(Capsule().strokeBorder(isSelected ? Color.clear : SCTheme.hairline, lineWidth: 0.6))
-                        .foregroundStyle(isSelected ? Color.white : Color.primary)
-                    }
-                    .buttonStyle(.plain)
+    private var recentEntries: [String] {
+        let favSet = Set(favoriteEntries)
+        return state.settings.recentProxies.filter { state.proxyNodes[$0] != nil && !favSet.contains($0) }
+    }
+
+    private var baseVisibleGroups: [String] {
+        state.orderedGroupNames.filter { name in
+            !(name == "GLOBAL" && state.settings.mode != .global)
+        }
+    }
+
+    private var availableRegionCounts: [(region: ProxyRegion, count: Int)] {
+        var uniqueNodes = Set<String>()
+        var counts: [ProxyRegion: Int] = [:]
+        for groupName in baseVisibleGroups where groupName != "GLOBAL" {
+            for member in state.proxyNodes[groupName]?.all ?? [] {
+                guard let node = state.proxyNodes[member], !node.isGroup else { continue }
+                guard member != "DIRECT", member != "REJECT" else { continue }
+                if state.settings.hideInfoNodes && ProxyNodeClassifier.isInfoNode(member) { continue }
+                if uniqueNodes.insert(member).inserted {
+                    let region = ProxyRegionClassifier.classify(member)
+                    counts[region, default: 0] += 1
                 }
             }
         }
+        return ProxyRegion.allCases.compactMap { region in
+            guard let count = counts[region], count > 0 else { return nil }
+            return (region, count)
+        }
+    }
+
+    private var popoverQuickSwitchBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if !favoriteEntries.isEmpty {
+                    Image(systemName: "star.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.yellow)
+                    ForEach(favoriteEntries, id: \.self) { name in
+                        quickSwitchChip(name: name)
+                    }
+                }
+                if !recentEntries.isEmpty {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    ForEach(recentEntries, id: \.self) { name in
+                        quickSwitchChip(name: name)
+                    }
+                }
+            }
+        }
+    }
+
+    private func quickSwitchChip(name: String) -> some View {
+        let node = state.proxyNodes[name]
+        let isSelected = primarySelectableGroup.flatMap { state.proxyNodes[$0]?.now } == name
+        return Button {
+            if let group = primarySelectableGroup {
+                Task { await state.selectProxy(group: group, node: name) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(ProxyRegionClassifier.displayNameWithFlag(name))
+                    .font(.caption2.weight(isSelected ? .semibold : .regular))
+                    .lineLimit(1)
+                if let delay = node?.latestDelay, delay > 0 {
+                    Text("\(delay)ms")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.85) : .secondary)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(isSelected ? Color.accentColor : SCTheme.subtleSurface))
+            .overlay(Capsule().strokeBorder(isSelected ? Color.clear : SCTheme.hairline, lineWidth: 0.6))
+            .foregroundStyle(isSelected ? Color.white : Color.primary)
+        }
+        .buttonStyle(.plain)
     }
 
     private var popoverSearchBar: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            TextField("搜索策略组或节点...", text: $searchText)
-                .textFieldStyle(.plain)
-                .font(.caption)
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("搜索策略组或节点...", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.caption)
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.09)))
+
+            Menu {
+                Toggle("按延迟排序", isOn: Binding(
+                    get: { state.settings.sortProxiesByDelay },
+                    set: { state.setSortProxiesByDelay($0) }
+                ))
+                Toggle("隐藏超时节点", isOn: Binding(
+                    get: { state.settings.hideTimedOutProxies },
+                    set: { state.setHideTimedOutProxies($0) }
+                ))
+                Toggle("隐藏公告/流量伪节点", isOn: Binding(
+                    get: { state.settings.hideInfoNodes },
+                    set: { state.setHideInfoNodes($0) }
+                ))
+            } label: {
+                Image(systemName: (state.settings.sortProxiesByDelay || state.settings.hideTimedOutProxies)
+                    ? "line.3.horizontal.decrease.circle.fill"
+                    : "line.3.horizontal.decrease.circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle((state.settings.sortProxiesByDelay || state.settings.hideTimedOutProxies) ? Color.accentColor : Color.secondary)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("排序与筛选")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.09)))
     }
 
-    // MARK: - Active Profile Card
-
-    private var activeProfileCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "doc.text.fill")
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
-
-                if state.profiles.isEmpty {
-                    Text("尚未导入订阅")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("去添加") {
-                        openDashboard(.profiles)
-                    }
-                    .font(.caption)
-                    .buttonStyle(.link)
-                } else {
-                    Menu {
-                        ForEach(state.profiles) { profile in
-                            Button {
-                                Task { await state.switchProfile(profile) }
-                            } label: {
-                                if profile.id == state.activeProfile?.id {
-                                    Label(profile.name, systemImage: "checkmark")
-                                } else {
-                                    Text(profile.name)
-                                }
-                            }
-                        }
-                        Divider()
-                        Button("管理订阅...") {
-                            openDashboard(.profiles)
-                        }
-                    } label: {
-                        Text(state.activeProfile?.name ?? "选择订阅")
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                    }
-                    .menuStyle(.borderlessButton)
-
-                    Spacer()
-
-                    if let profile = state.activeProfile, profile.isRemote {
-                        Button {
-                            Task { await state.refreshProfile(profile) }
-                        } label: {
-                            if state.isRefreshingProfile {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.caption)
-                            }
-                        }
-                        .buttonStyle(.borderless)
-                        .help("刷新当前订阅")
-                    }
-                }
-            }
-
-            if let info = state.activeProfile?.subscriptionInfo, info.total > 0 {
-                VStack(spacing: 3) {
-                    ProgressView(value: info.usageRatio)
-                        .tint(info.usageRatio > 0.85 ? .red : .accentColor)
-                    HStack {
-                        Text("已用 \(ByteFormatter.formatBytes(info.used)) / \(ByteFormatter.formatBytes(info.total))")
-                        Spacer()
-                        if let expireDate = info.expireDate {
-                            Text("到期 \(expireDate.formatted(date: .numeric, time: .omitted))")
-                        }
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+    private var popoverRegionFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                popoverRegionPill(title: "全部", region: nil, count: nil)
+                ForEach(availableRegionCounts, id: \.region.id) { item in
+                    popoverRegionPill(
+                        title: "\(item.region.flag) \(item.region.displayName)",
+                        region: item.region,
+                        count: item.count
+                    )
                 }
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.08)))
+    }
+
+    private func popoverRegionPill(title: String, region: ProxyRegion?, count: Int?) -> some View {
+        let isActive = selectedRegion == region
+        return Button {
+            withAnimation(.easeInOut(duration: 0.14)) {
+                selectedRegion = (isActive && region != nil) ? nil : region
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(title)
+                    .font(.caption2.weight(isActive ? .semibold : .regular))
+                if let count {
+                    Text("\(count)")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(isActive ? Color.white.opacity(0.85) : .secondary)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(isActive ? Color.accentColor : Color.secondary.opacity(0.11)))
+            .foregroundStyle(isActive ? Color.white : Color.primary)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Proxy Groups
@@ -505,13 +564,12 @@ struct PopoverView: View {
                     .padding(.vertical, 24)
             } else {
                 let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let baseGroups = state.orderedGroupNames.filter { name in
-                    !(name == "GLOBAL" && state.settings.mode != .global)
-                }
-                let visibleGroups = baseGroups.filter { groupName in
-                    guard !query.isEmpty else { return true }
-                    if groupName.lowercased().contains(query) { return true }
-                    return (state.proxyNodes[groupName]?.all ?? []).contains { $0.lowercased().contains(query) }
+                let isFiltering = !query.isEmpty || selectedRegion != nil
+                let visibleGroups = baseVisibleGroups.filter { groupName in
+                    guard isFiltering else { return true }
+                    guard let group = state.proxyNodes[groupName] else { return false }
+                    if selectedRegion == nil && groupName.lowercased().contains(query) { return true }
+                    return !filteredPopoverMembers(for: group, query: query).isEmpty
                 }
                 if visibleGroups.isEmpty {
                     Text("没有匹配的节点或策略组")
@@ -530,13 +588,57 @@ struct PopoverView: View {
         }
     }
 
+    private func filteredPopoverMembers(for group: MihomoProxyNode, query: String) -> [String] {
+        var children = group.all ?? []
+        if state.settings.hideInfoNodes {
+            children = children.filter { !ProxyNodeClassifier.isInfoNode($0) }
+        }
+        if !query.isEmpty && !(selectedRegion == nil && group.name.lowercased().contains(query)) {
+            children = children.filter { $0.lowercased().contains(query) }
+        }
+        if let region = selectedRegion {
+            children = children.filter { member in
+                if let node = state.proxyNodes[member], node.isGroup {
+                    if let leaf = ProxyChainResolver.resolveLeafNode(for: member, in: state.proxyNodes) {
+                        return ProxyRegionClassifier.classify(leaf.name) == region
+                    }
+                    return false
+                }
+                return ProxyRegionClassifier.classify(member) == region
+            }
+        }
+        if state.settings.hideTimedOutProxies {
+            children = children.filter { member in
+                let node = state.proxyNodes[member]
+                let leaf = node?.isGroup == true
+                    ? ProxyChainResolver.resolveLeafNode(for: member, in: state.proxyNodes)
+                    : node
+                return leaf?.alive != false
+            }
+        }
+        if state.settings.sortProxiesByDelay {
+            children.sort { a, b in
+                let nodeA = state.proxyNodes[a]
+                let nodeB = state.proxyNodes[b]
+                let leafA = nodeA?.isGroup == true ? ProxyChainResolver.resolveLeafNode(for: a, in: state.proxyNodes) : nodeA
+                let leafB = nodeB?.isGroup == true ? ProxyChainResolver.resolveLeafNode(for: b, in: state.proxyNodes) : nodeB
+                let da = leafA?.latestDelay ?? Int.max
+                let db = leafB?.latestDelay ?? Int.max
+                if da != db { return da < db }
+                return a < b
+            }
+        }
+        return children
+    }
+
     private func popoverGroupCard(_ group: MihomoProxyNode, query: String) -> some View {
-        let isSearching = !query.isEmpty
-        let isExpanded = isSearching || expandedGroups.contains(group.name)
+        let isFiltering = !query.isEmpty || selectedRegion != nil
+        let isExpanded = isFiltering || expandedGroups.contains(group.name)
         let isTesting = state.isTestingGroup.contains(group.name)
+        let children = filteredPopoverMembers(for: group, query: query)
 
         return VStack(spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button {
                     if isExpanded {
                         expandedGroups.remove(group.name)
@@ -552,19 +654,35 @@ struct PopoverView: View {
                         Text(group.name)
                             .font(.subheadline.weight(.medium))
                             .lineLimit(1)
-                        Spacer()
+                        if !group.isSelectable {
+                            SCBadgePill(text: "自动", color: .orange)
+                                .help("此分组由内核自动测速选择，不可手动切换")
+                        }
+                        Spacer(minLength: 4)
                         let chain = ProxyChainResolver.resolveSelectionChain(for: group.name, in: state.proxyNodes)
                         if !chain.isEmpty {
                             Text(chain.joined(separator: " → "))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                                .frame(maxWidth: 150, alignment: .trailing)
+                                .frame(maxWidth: 130, alignment: .trailing)
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+
+                if group.isSelectable {
+                    Button {
+                        Task { await state.selectFastestProxy(in: group.name) }
+                    } label: {
+                        Image(systemName: "gauge.with.dots.needle.67percent")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("一键选择延迟最低的可用节点")
+                }
 
                 Button {
                     Task { await state.testGroupDelay(group: group.name) }
@@ -583,19 +701,14 @@ struct PopoverView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
 
-            if isExpanded, let allChildren = group.all, !allChildren.isEmpty {
-                let visibleChildren = state.settings.hideInfoNodes
-                    ? allChildren.filter { !ProxyNodeClassifier.isInfoNode($0) }
-                    : allChildren
-                let children = (!query.isEmpty && !group.name.lowercased().contains(query))
-                    ? visibleChildren.filter { $0.lowercased().contains(query) }
-                    : visibleChildren
+            if isExpanded && !children.isEmpty {
                 Divider().padding(.horizontal, 8)
                 LazyVStack(spacing: 2) {
                     ForEach(children, id: \.self) { childName in
                         let isSelected = group.now == childName
                         let childNode = state.proxyNodes[childName]
                         let isNodeTesting = state.isTestingNodes.contains(childName)
+                        let canTestDelay = childName != "DIRECT" && childName != "REJECT"
                         let leaf = childNode?.isGroup == true
                             ? ProxyChainResolver.resolveLeafNode(for: childName, in: state.proxyNodes)
                             : childNode
@@ -605,11 +718,19 @@ struct PopoverView: View {
                                 Task { await state.selectProxy(group: group.name, node: childName) }
                             } label: {
                                 HStack(spacing: 6) {
-                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    if group.isSelectable {
+                                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                            .font(.caption)
+                                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.4))
+                                    } else {
+                                        Image(systemName: isSelected ? "checkmark.circle.fill" : "smallcircle.filled.circle")
+                                            .font(.system(size: isSelected ? 11 : 7))
+                                            .foregroundStyle(isSelected ? Color.orange : Color.secondary.opacity(0.28))
+                                            .frame(width: 12)
+                                    }
+                                    Text(ProxyRegionClassifier.displayNameWithFlag(childName))
                                         .font(.caption)
-                                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.4))
-                                    Text("\(ProxyRegionClassifier.classify(childName).flag) \(childName)")
-                                        .font(.caption)
+                                        .foregroundStyle((group.isSelectable || isSelected) ? Color.primary : Color.secondary)
                                         .lineLimit(1)
                                     if state.isFavoriteProxy(childName) {
                                         Image(systemName: "star.fill")
@@ -624,7 +745,7 @@ struct PopoverView: View {
 
                             if isNodeTesting {
                                 ProgressView().controlSize(.mini)
-                            } else if childName != "DIRECT", childName != "REJECT" {
+                            } else if canTestDelay {
                                 Button {
                                     Task { await state.testSingleProxyDelay(name: childName) }
                                 } label: {
@@ -644,8 +765,32 @@ struct PopoverView: View {
                         .padding(.vertical, 5)
                         .background(
                             RoundedRectangle(cornerRadius: 6)
-                                .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
+                                .fill(isSelected ? (group.isSelectable ? Color.accentColor.opacity(0.12) : Color.orange.opacity(0.10)) : Color.clear)
                         )
+                        .contextMenu {
+                            if group.isSelectable {
+                                Button("切换到此节点") {
+                                    Task { await state.selectProxy(group: group.name, node: childName) }
+                                }
+                                Button("切换并断开该组旧连接") {
+                                    Task { await state.selectProxy(group: group.name, node: childName, forceCloseConnections: true) }
+                                }
+                            }
+                            if canTestDelay {
+                                Button(state.isFavoriteProxy(childName) ? "取消收藏" : "收藏节点") {
+                                    state.toggleFavoriteProxy(childName)
+                                }
+                                Button("单独测速") {
+                                    Task { await state.testSingleProxyDelay(name: childName) }
+                                }
+                            }
+                            Divider()
+                            Button("复制节点名称") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(childName, forType: .string)
+                                state.showToast("已复制: \(childName)")
+                            }
+                        }
                     }
                 }
                 .padding(4)

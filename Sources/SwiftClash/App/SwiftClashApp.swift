@@ -17,7 +17,7 @@ struct SwiftClashMain {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
     private let appState = AppState()
     private var statusItem: NSStatusItem!
     private var popover = NSPopover()
@@ -201,9 +201,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func setupPopover() {
-        popover.contentSize = NSSize(width: 380, height: 560)
+        popover.contentSize = NSSize(width: 400, height: 580)
         popover.behavior = .transient
         popover.animates = true
+        popover.delegate = self
         popover.contentViewController = NSHostingController(
             rootView: PopoverView(
                 state: appState,
@@ -280,10 +281,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func closePopover() {
         popover.performClose(nil)
+        removePopoverDismissMonitor()
+    }
+
+    private func removePopoverDismissMonitor() {
         if let monitor = popoverDismissMonitor {
             NSEvent.removeMonitor(monitor)
             popoverDismissMonitor = nil
         }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        removePopoverDismissMonitor()
     }
 
     private func primarySelectableGroupName() -> String? {
@@ -305,9 +314,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let favorites = appState.settings.favoriteProxies.filter { members.contains($0) }
             if !favorites.isEmpty {
                 for name in favorites {
-                    let flag = ProxyRegionClassifier.classify(name).flag
+                    let display = ProxyRegionClassifier.displayNameWithFlag(name)
                     let delay = appState.proxyNodes[name]?.latestDelay.map { "  \($0)ms" } ?? ""
-                    let item = NSMenuItem(title: "★ \(flag) \(name)\(delay)", action: #selector(selectQuickNodeFromMenu(_:)), keyEquivalent: "")
+                    let item = NSMenuItem(title: "★ \(display)\(delay)", action: #selector(selectQuickNodeFromMenu(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = [groupName, name]
+                    item.state = group.now == name ? .on : .off
+                    nodeMenu.addItem(item)
+                }
+                nodeMenu.addItem(.separator())
+            }
+
+            let recents = appState.settings.recentProxies.filter { members.contains($0) && !favorites.contains($0) }
+            if !recents.isEmpty {
+                let header = NSMenuItem(title: "最近使用", action: nil, keyEquivalent: "")
+                header.isEnabled = false
+                nodeMenu.addItem(header)
+                for name in recents {
+                    let display = ProxyRegionClassifier.displayNameWithFlag(name)
+                    let delay = appState.proxyNodes[name]?.latestDelay.map { "  \($0)ms" } ?? ""
+                    let item = NSMenuItem(title: "\(display)\(delay)", action: #selector(selectQuickNodeFromMenu(_:)), keyEquivalent: "")
                     item.target = self
                     item.representedObject = [groupName, name]
                     item.state = group.now == name ? .on : .off
@@ -321,10 +347,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return true
             }
             for name in visibleMembers.prefix(40) {
-                let flag = ProxyRegionClassifier.classify(name).flag
-                let prefix = flag == "🌐" ? "" : "\(flag) "
+                let display = ProxyRegionClassifier.displayNameWithFlag(name)
                 let delay = appState.proxyNodes[name]?.latestDelay.map { "  \($0)ms" } ?? ""
-                let item = NSMenuItem(title: "\(prefix)\(name)\(delay)", action: #selector(selectQuickNodeFromMenu(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: "\(display)\(delay)", action: #selector(selectQuickNodeFromMenu(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = [groupName, name]
                 item.state = group.now == name ? .on : .off
