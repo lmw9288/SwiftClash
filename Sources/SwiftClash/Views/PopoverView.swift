@@ -17,7 +17,7 @@ struct PopoverView: View {
             Divider()
 
             ScrollView {
-                VStack(spacing: 10) {
+                VStack(spacing: 7) {
                     if let error = state.errorBanner {
                         errorBannerView(error)
                     } else if state.coreStatus.isRunning && !state.settings.systemProxyEnabled && !state.settings.tunEnabled {
@@ -36,7 +36,7 @@ struct PopoverView: View {
                     }
                     proxyGroupsSection
                 }
-                .padding(12)
+                .padding(10)
             }
 
             if let toast = state.toastMessage {
@@ -59,6 +59,9 @@ struct PopoverView: View {
         }
         .onChange(of: state.orderedGroupNames) { _, _ in
             initializeExpandedGroupIfNeeded()
+        }
+        .onDisappear {
+            searchText = ""
         }
     }
 
@@ -111,8 +114,8 @@ struct PopoverView: View {
             .buttonStyle(.borderless)
             .help("打开主窗口")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     private var statusColor: Color {
@@ -238,7 +241,7 @@ struct PopoverView: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.vertical, 5.5)
             .background(
                 RoundedRectangle(cornerRadius: 10)
                     .fill(isOn ? accent.opacity(0.15) : Color.secondary.opacity(0.08))
@@ -367,7 +370,11 @@ struct PopoverView: View {
 
     private var baseVisibleGroups: [String] {
         state.orderedGroupNames.filter { name in
-            !(name == "GLOBAL" && state.settings.mode != .global)
+            if name == "GLOBAL" && state.settings.mode != .global { return false }
+            if state.settings.hideReadOnlyGroups, name != "GLOBAL", state.proxyNodes[name]?.isSelectable == false {
+                return false
+            }
+            return true
         }
     }
 
@@ -447,9 +454,20 @@ struct PopoverView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("搜索策略组或节点...", text: $searchText)
+                TextField("搜索策略组或节点（回车切换首个）...", text: $searchText)
                     .textFieldStyle(.plain)
                     .font(.caption)
+                    .onSubmit {
+                        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        guard !query.isEmpty,
+                              let groupName = primarySelectableGroup,
+                              let group = state.proxyNodes[groupName],
+                              let firstMatch = filteredPopoverMembers(for: group, query: query).first else {
+                            return
+                        }
+                        searchText = ""
+                        Task { await state.selectProxy(group: groupName, node: firstMatch) }
+                    }
                 if !searchText.isEmpty {
                     Button {
                         searchText = ""

@@ -154,6 +154,23 @@ struct LogsView: View {
                             .textSelection(.enabled)
                     }
                     .listRowInsets(EdgeInsets(top: 3, leading: 10, bottom: 3, trailing: 10))
+                    .contextMenu {
+                        Button("复制此行") {
+                            let ts = entry.timestamp.formatted(date: .omitted, time: .standard)
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString("\(ts) [\(entry.type.uppercased())] \(entry.payload)", forType: .string)
+                            state.showToast("已复制日志行")
+                        }
+                        if let host = extractHost(from: entry.payload) {
+                            Divider()
+                            Button("用规则测试器诊断 (\(host))") {
+                                state.diagnoseInRuleTester(host: host)
+                            }
+                            Button("仅看此主机日志") {
+                                state.logSearchText = host
+                            }
+                        }
+                    }
                 }
                 .listStyle(.plain)
             }
@@ -180,5 +197,17 @@ struct LogsView: View {
         if entry.payload.contains("using REJECT") { return .red.opacity(0.85) }
         if entry.payload.contains("using DIRECT") { return .green }
         return .primary
+    }
+
+    private func extractHost(from payload: String) -> String? {
+        guard let arrow = payload.range(of: " --> ") else { return nil }
+        let rest = payload[arrow.upperBound...]
+        let target = rest.split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
+        guard !target.isEmpty else { return nil }
+        if target.filter({ $0 == ":" }).count == 1, let colon = target.firstIndex(of: ":") {
+            let host = String(target[..<colon])
+            return host.isEmpty ? nil : host
+        }
+        return target
     }
 }

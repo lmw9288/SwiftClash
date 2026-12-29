@@ -84,11 +84,11 @@ struct ConnectionsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 SCSearchField(
                     placeholder: "搜索域名 / 进程 / 规则...",
                     text: $state.connectionSearchText,
-                    maxWidth: 220,
+                    maxWidth: 200,
                     focus: $isSearchFocused
                 )
 
@@ -98,7 +98,7 @@ struct ConnectionsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 112)
+                .frame(width: 104)
 
                 Picker("筛选", selection: Binding(
                     get: { routeFilter },
@@ -110,7 +110,7 @@ struct ConnectionsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 140)
+                .frame(width: 128)
 
                 Picker("排序", selection: Binding(
                     get: { sortMode },
@@ -121,9 +121,9 @@ struct ConnectionsView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 78)
+                .frame(width: 72)
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 Button {
                     Task { await state.runNetworkDiagnostics() }
@@ -136,23 +136,22 @@ struct ConnectionsView: View {
                 Button {
                     state.isConnectionsPaused.toggle()
                 } label: {
-                    Label(
-                        state.isConnectionsPaused ? "继续" : "暂停",
-                        systemImage: state.isConnectionsPaused ? "play.fill" : "pause.fill"
-                    )
+                    Image(systemName: state.isConnectionsPaused ? "play.fill" : "pause.fill")
                 }
                 .controlSize(.small)
-                .help("暂停列表刷新，方便查看与右键添加规则")
+                .help(state.isConnectionsPaused ? "继续刷新连接列表" : "暂停刷新连接列表")
 
                 Button(role: .destructive) {
                     Task { await state.closeAllConnections() }
                 } label: {
-                    Label("全部断开", systemImage: "xmark.circle")
+                    Image(systemName: "xmark.circle")
                 }
                 .controlSize(.small)
                 .disabled(state.connections.isEmpty)
+                .help("断开全部活跃连接")
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
 
             Divider()
 
@@ -270,13 +269,23 @@ struct ConnectionsView: View {
     private func processGroupCard(_ group: ProcessConnectionGroup) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
-                Image(systemName: "app.dashed")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Text(group.process)
-                    .font(.headline)
-                    .lineLimit(1)
-                SCBadgePill(text: "\(group.connectionCount) 连接")
+                Button {
+                    state.connectionSearchText = group.process
+                    state.connectionViewModeRaw = "detail"
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "app.dashed")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Text(group.process)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        SCBadgePill(text: "\(group.connectionCount) 连接")
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("点击查看「\(group.process)」的连接明细")
 
                 Spacer()
 
@@ -299,6 +308,12 @@ struct ConnectionsView: View {
                     .controlSize(.small)
                     .fixedSize()
                 }
+
+                Button("查看明细") {
+                    state.connectionSearchText = group.process
+                    state.connectionViewModeRaw = "detail"
+                }
+                .controlSize(.small)
 
                 Button("断开全部", role: .destructive) {
                     let ids = group.connectionIds
