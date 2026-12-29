@@ -34,9 +34,15 @@ private enum ConnectionSortMode: String, CaseIterable, Identifiable {
 
 struct ConnectionsView: View {
     @Bindable var state: AppState
-    @State private var searchText = ""
-    @State private var routeFilter: ConnectionRouteFilter = .all
-    @State private var sortMode: ConnectionSortMode = .newest
+    @FocusState private var isSearchFocused: Bool
+
+    private var routeFilter: ConnectionRouteFilter {
+        ConnectionRouteFilter(rawValue: state.connectionRouteFilterRaw) ?? .all
+    }
+
+    private var sortMode: ConnectionSortMode {
+        ConnectionSortMode(rawValue: state.connectionSortModeRaw) ?? .newest
+    }
 
     private var availableTargets: [String] {
         var targets = state.orderedGroupNames.filter { $0 != "GLOBAL" }
@@ -47,7 +53,7 @@ struct ConnectionsView: View {
     }
 
     private var filteredConnections: [MihomoConnection] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = state.connectionSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var list = state.connections.filter { conn in
             switch routeFilter {
             case .all:
@@ -75,29 +81,17 @@ struct ConnectionsView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("搜索域名 / 进程 / 规则...", text: $searchText)
-                        .textFieldStyle(.plain)
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Color.secondary.opacity(0.10)))
-                .frame(maxWidth: 240)
+                SCSearchField(
+                    placeholder: "搜索域名 / 进程 / 规则...",
+                    text: $state.connectionSearchText,
+                    maxWidth: 240,
+                    focus: $isSearchFocused
+                )
 
-                Picker("筛选", selection: $routeFilter) {
+                Picker("筛选", selection: Binding(
+                    get: { routeFilter },
+                    set: { state.connectionRouteFilterRaw = $0.rawValue }
+                )) {
                     ForEach(ConnectionRouteFilter.allCases) { item in
                         Text(item.title).tag(item)
                     }
@@ -106,7 +100,10 @@ struct ConnectionsView: View {
                 .labelsHidden()
                 .frame(width: 150)
 
-                Picker("排序", selection: $sortMode) {
+                Picker("排序", selection: Binding(
+                    get: { sortMode },
+                    set: { state.connectionSortModeRaw = $0.rawValue }
+                )) {
                     ForEach(ConnectionSortMode.allCases) { mode in
                         Text(mode.title).tag(mode)
                     }
@@ -225,6 +222,11 @@ struct ConnectionsView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
+        }
+        .onChange(of: state.searchFocusTick) { _, _ in
+            if state.selectedTab == .connections {
+                isSearchFocused = true
+            }
         }
     }
 

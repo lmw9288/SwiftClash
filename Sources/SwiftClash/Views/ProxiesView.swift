@@ -4,20 +4,18 @@ import SwiftUI
 
 struct ProxiesView: View {
     @Bindable var state: AppState
-    @State private var searchText = ""
-    @State private var selectedRegion: ProxyRegion? = nil
-    @State private var sortByDelay = false
-    @State private var hideTimedOut = false
-    @State private var expandedGroups: Set<String> = []
-    @State private var initializedExpansion = false
+    @FocusState private var isSearchFocused: Bool
     @State private var highlightedNodeKey: String?
 
     private let columns = [
         GridItem(.adaptive(minimum: 195, maximum: 270), spacing: 10)
     ]
 
+    private var sortByDelay: Bool { state.settings.sortProxiesByDelay }
+    private var hideTimedOut: Bool { state.settings.hideTimedOutProxies }
+
     private var isFiltering: Bool {
-        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedRegion != nil
+        !state.proxySearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.selectedProxyRegion != nil
     }
 
     private var visibleBaseGroupNames: [String] {
@@ -30,7 +28,7 @@ struct ProxiesView: View {
     }
 
     private var allFilteredExpanded: Bool {
-        !filteredGroupNames.isEmpty && filteredGroupNames.allSatisfy { expandedGroups.contains($0) }
+        !filteredGroupNames.isEmpty && filteredGroupNames.allSatisfy { state.expandedProxyGroups.contains($0) }
     }
 
     private var availableRegionCounts: [(region: ProxyRegion, count: Int)] {
@@ -57,33 +55,24 @@ struct ProxiesView: View {
         VStack(spacing: 0) {
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField("搜索节点或策略组...", text: $searchText)
-                            .textFieldStyle(.plain)
-                        if !searchText.isEmpty {
-                            Button {
-                                searchText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.secondary.opacity(0.10)))
-                    .frame(maxWidth: 260)
+                    SCSearchField(
+                        placeholder: "搜索节点或策略组...",
+                        text: $state.proxySearchText,
+                        maxWidth: 260,
+                        focus: $isSearchFocused
+                    )
 
                     Spacer(minLength: 6)
 
                     Menu {
-                        Toggle("按延迟排序", isOn: $sortByDelay)
-                        Toggle("隐藏超时节点", isOn: $hideTimedOut)
+                        Toggle("按延迟排序", isOn: Binding(
+                            get: { state.settings.sortProxiesByDelay },
+                            set: { state.setSortProxiesByDelay($0) }
+                        ))
+                        Toggle("隐藏超时节点", isOn: Binding(
+                            get: { state.settings.hideTimedOutProxies },
+                            set: { state.setHideTimedOutProxies($0) }
+                        ))
                         Toggle("隐藏公告/流量伪节点", isOn: Binding(
                             get: { state.settings.hideInfoNodes },
                             set: { state.setHideInfoNodes($0) }
@@ -121,9 +110,9 @@ struct ProxiesView: View {
                         Button {
                             withAnimation(.easeInOut(duration: 0.16)) {
                                 if allFilteredExpanded {
-                                    expandedGroups.removeAll()
+                                    state.expandedProxyGroups.removeAll()
                                 } else {
-                                    expandedGroups.formUnion(filteredGroupNames)
+                                    state.expandedProxyGroups.formUnion(filteredGroupNames)
                                 }
                             }
                         } label: {
@@ -159,6 +148,8 @@ struct ProxiesView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
+                } else if let groupName = primarySelectableGroup {
+                    currentRouteStrip(for: groupName)
                 }
 
                 if availableRegionCounts.count >= 2 || sortByDelay || hideTimedOut {
@@ -196,6 +187,75 @@ struct ProxiesView: View {
         .onChange(of: state.orderedGroupNames) { _, _ in
             initializeExpansionIfNeeded()
         }
+        .onChange(of: state.searchFocusTick) { _, _ in
+            if state.selectedTab == .proxies {
+                isSearchFocused = true
+            }
+        }
+    }
+
+    private func currentRouteStrip(for groupName: String) -> some View {
+        let leaf = ProxyChainResolver.resolveLeafNode(for: groupName, in: state.proxyNodes)
+        let activeName = leaf?.name ?? state.proxyNodes[groupName]?.now ?? "未选择"
+        let region = ProxyRegionClassifier.classify(activeName)
+
+        return HStack(spacing: 8) {
+            Circle()
+                .fill(state.coreStatus.isRunning ? Color.green : Color.gray)
+                .frame(width: 7, height: 7)
+
+            Text("当前出口")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            Text(region == .other ? activeName : "\(region.flag) \(activeName)")
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+
+            if let leaf, (leaf.latestDelay != nil || leaf.alive == false) {
+                DelayBadge(delay: leaf.latestDelay, alive: leaf.alive)
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                Task { await state.checkExitIP() }
+            } label: {
+                HStack(spacing: 4) {
+                    if state.isCheckingExitIP {
+                        ProgressView().controlSize(.mini)
+                    } else if let ip = state.exitIP {
+                        Text(ip.displaySummary)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Image(systemName: "location.circle")
+                            .font(.caption2)
+                        Text("查出口 IP")
+                            .font(.caption2)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(state.isCheckingExitIP)
+            .help("点击刷新当前代理出口 IP (⌘⇧I)")
+
+            Divider().frame(height: 12)
+
+            Button {
+                Task { await state.selectFastestProxy(in: groupName) }
+            } label: {
+                Label("选最快", systemImage: "gauge.with.dots.needle.67percent")
+                    .font(.caption2.weight(.medium))
+            }
+            .buttonStyle(.borderless)
+            .help("在「\(groupName)」中自动切换到延迟最低的可用节点")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(SCTheme.cardSurface))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(SCTheme.hairline, lineWidth: 0.7))
     }
 
     private var primarySelectableGroup: String? {
@@ -263,10 +323,10 @@ struct ProxiesView: View {
                     }
                 }
                 if sortByDelay {
-                    activeOptionChip(title: "按延迟") { sortByDelay = false }
+                    activeOptionChip(title: "按延迟") { state.setSortProxiesByDelay(false) }
                 }
                 if hideTimedOut {
-                    activeOptionChip(title: "隐藏超时") { hideTimedOut = false }
+                    activeOptionChip(title: "隐藏超时") { state.setHideTimedOutProxies(false) }
                 }
             }
         }
@@ -290,10 +350,10 @@ struct ProxiesView: View {
     }
 
     private func regionPill(title: String, region: ProxyRegion?, count: Int?) -> some View {
-        let isActive = selectedRegion == region
+        let isActive = state.selectedProxyRegion == region
         return Button {
             withAnimation(.easeInOut(duration: 0.14)) {
-                selectedRegion = (isActive && region != nil) ? nil : region
+                state.selectedProxyRegion = (isActive && region != nil) ? nil : region
             }
         } label: {
             HStack(spacing: 4) {
@@ -314,15 +374,15 @@ struct ProxiesView: View {
     }
 
     private func initializeExpansionIfNeeded() {
-        guard !initializedExpansion, !state.orderedGroupNames.isEmpty else { return }
-        initializedExpansion = true
+        guard !state.hasInitializedProxyExpansion, !state.orderedGroupNames.isEmpty else { return }
+        state.hasInitializedProxyExpansion = true
         if let first = state.orderedGroupNames.first {
-            expandedGroups.insert(first)
+            state.expandedProxyGroups.insert(first)
         }
         for name in state.orderedGroupNames where name != "GLOBAL" {
             let count = state.proxyNodes[name]?.all?.count ?? 0
             if count > 0 && count <= 8 {
-                expandedGroups.insert(name)
+                state.expandedProxyGroups.insert(name)
             }
         }
     }
@@ -384,11 +444,11 @@ struct ProxiesView: View {
 
     private var filteredGroupNames: [String] {
         let base = visibleBaseGroupNames
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty || selectedRegion != nil else { return base }
+        let query = state.proxySearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty || state.selectedProxyRegion != nil else { return base }
         return base.filter { groupName in
             guard let group = state.proxyNodes[groupName] else { return false }
-            if selectedRegion == nil && groupName.lowercased().contains(query) {
+            if state.selectedProxyRegion == nil && groupName.lowercased().contains(query) {
                 return true
             }
             return !filteredMembers(for: group).isEmpty
@@ -398,7 +458,7 @@ struct ProxiesView: View {
     private func groupSection(_ group: MihomoProxyNode, scrollProxy: ScrollViewProxy) -> some View {
         let isTesting = state.isTestingGroup.contains(group.name)
         let members = filteredMembers(for: group)
-        let isExpanded = isFiltering || expandedGroups.contains(group.name)
+        let isExpanded = isFiltering || state.expandedProxyGroups.contains(group.name)
         let chain = ProxyChainResolver.resolveSelectionChain(for: group.name, in: state.proxyNodes)
         let leafNode = ProxyChainResolver.resolveLeafNode(for: group.name, in: state.proxyNodes)
 
@@ -406,10 +466,10 @@ struct ProxiesView: View {
             HStack(spacing: 10) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) {
-                        if expandedGroups.contains(group.name) {
-                            expandedGroups.remove(group.name)
+                        if state.expandedProxyGroups.contains(group.name) {
+                            state.expandedProxyGroups.remove(group.name)
                         } else {
-                            expandedGroups.insert(group.name)
+                            state.expandedProxyGroups.insert(group.name)
                         }
                     }
                 } label: {
@@ -461,7 +521,7 @@ struct ProxiesView: View {
 
                 if let now = group.now {
                     Button {
-                        expandedGroups.insert(group.name)
+                        state.expandedProxyGroups.insert(group.name)
                         let targetKey = "\(group.name)::\(now)"
                         highlightedNodeKey = targetKey
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -558,11 +618,11 @@ struct ProxiesView: View {
         if state.settings.hideInfoNodes {
             members = members.filter { !ProxyNodeClassifier.isInfoNode($0) }
         }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !query.isEmpty && !(selectedRegion == nil && group.name.lowercased().contains(query)) {
+        let query = state.proxySearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !query.isEmpty && !(state.selectedProxyRegion == nil && group.name.lowercased().contains(query)) {
             members = members.filter { $0.lowercased().contains(query) }
         }
-        if let region = selectedRegion {
+        if let region = state.selectedProxyRegion {
             members = members.filter { member in
                 if let node = state.proxyNodes[member], node.isGroup {
                     if let leaf = ProxyChainResolver.resolveLeafNode(for: member, in: state.proxyNodes) {

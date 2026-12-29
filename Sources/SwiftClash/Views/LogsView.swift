@@ -22,23 +22,25 @@ private enum LogRouteFilter: String, CaseIterable, Identifiable {
 
 struct LogsView: View {
     @Bindable var state: AppState
-    @State private var searchText = ""
-    @State private var minLevel: LogLevel = .debug
-    @State private var routeFilter: LogRouteFilter = .all
+    @FocusState private var isSearchFocused: Bool
+
+    private var routeFilter: LogRouteFilter {
+        LogRouteFilter(rawValue: state.logRouteFilterRaw) ?? .all
+    }
 
     private var filteredLogs: [MihomoLogEntry] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = state.logSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return state.logs.reversed().filter { entry in
             switch routeFilter {
             case .all:
-                if entry.level.rank < minLevel.rank { return false }
+                if entry.level.rank < state.logMinLevel.rank { return false }
             case .proxy:
-                if entry.level.rank < minLevel.rank { return false }
+                if entry.level.rank < state.logMinLevel.rank { return false }
                 guard entry.payload.contains(" using "),
                       !entry.payload.contains("using DIRECT"),
                       !entry.payload.contains("using REJECT") else { return false }
             case .direct:
-                if entry.level.rank < minLevel.rank { return false }
+                if entry.level.rank < state.logMinLevel.rank { return false }
                 guard entry.payload.contains("using DIRECT") else { return false }
             case .errors:
                 guard entry.level == .error || entry.level == .warning else { return false }
@@ -52,7 +54,7 @@ struct LogsView: View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
                 HStack(spacing: 10) {
-                    Picker("级别", selection: $minLevel) {
+                    Picker("级别", selection: $state.logMinLevel) {
                         Text("Debug").tag(LogLevel.debug)
                         Text("Info").tag(LogLevel.info)
                         Text("Warn").tag(LogLevel.warning)
@@ -61,27 +63,12 @@ struct LogsView: View {
                     .pickerStyle(.segmented)
                     .frame(width: 220)
 
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField("搜索日志...", text: $searchText)
-                            .textFieldStyle(.plain)
-                        if !searchText.isEmpty {
-                            Button {
-                                searchText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.secondary.opacity(0.10)))
-                    .frame(maxWidth: 240)
+                    SCSearchField(
+                        placeholder: "搜索日志...",
+                        text: $state.logSearchText,
+                        maxWidth: 240,
+                        focus: $isSearchFocused
+                    )
 
                     Spacer()
 
@@ -125,7 +112,7 @@ struct LogsView: View {
                     ForEach(LogRouteFilter.allCases) { item in
                         let isActive = routeFilter == item
                         Button {
-                            routeFilter = item
+                            state.logRouteFilterRaw = item.rawValue
                         } label: {
                             Text(item.title)
                                 .font(.caption2.weight(isActive ? .semibold : .regular))
@@ -169,6 +156,11 @@ struct LogsView: View {
                     .listRowInsets(EdgeInsets(top: 3, leading: 10, bottom: 3, trailing: 10))
                 }
                 .listStyle(.plain)
+            }
+        }
+        .onChange(of: state.searchFocusTick) { _, _ in
+            if state.selectedTab == .logs {
+                isSearchFocused = true
             }
         }
     }

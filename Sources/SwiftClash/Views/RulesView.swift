@@ -3,20 +3,15 @@ import SwiftUI
 
 struct RulesView: View {
     @Bindable var state: AppState
-    @State private var searchText = ""
-    @State private var customSearchText = ""
+    @FocusState private var isActiveSearchFocused: Bool
     @State private var showAddSheet = false
     @State private var editingRule: CustomRule?
     @State private var showAddGroupSheet = false
     @State private var editingGroup: CustomProxyGroup?
     @State private var showOverrideEditor = false
-    @State private var testQuery = ""
-    @State private var testProcess = ""
-    @State private var liveProbeResult: (host: String, rule: String, chain: [String])?
-    @State private var liveProbeFailed = false
 
     private var filteredCustomRules: [(index: Int, rule: CustomRule)] {
-        let query = customSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = state.customRuleSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return state.customRules.enumerated().compactMap { index, rule in
             if query.isEmpty { return (index, rule) }
             let hit = rule.type.rawValue.lowercased().contains(query)
@@ -27,7 +22,7 @@ struct RulesView: View {
     }
 
     private var filteredActiveRules: [MihomoRuleItem] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = state.ruleSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return state.activeRules }
         return state.activeRules.filter { item in
             item.type.lowercased().contains(query)
@@ -83,6 +78,11 @@ struct RulesView: View {
                 }
             )
         }
+        .onChange(of: state.searchFocusTick) { _, _ in
+            if state.selectedTab == .rules {
+                isActiveSearchFocused = true
+            }
+        }
     }
 
     private var availableGroupMembers: [String] {
@@ -113,10 +113,29 @@ struct RulesView: View {
 
     // MARK: - Rule Tester
 
+    private func runLiveRouteProbe() {
+        let query = state.ruleTestQuery
+        let normalized = RuleTester.normalizeHost(query)
+        guard !state.isProbingRoute, !normalized.isEmpty else { return }
+        state.liveRuleProbeFailed = false
+        state.liveRuleProbeHost = ""
+        state.liveRuleProbeRule = ""
+        state.liveRuleProbeChain = []
+        Task {
+            if let res = await state.probeRouteLive(urlOrHost: query) {
+                state.liveRuleProbeHost = normalized
+                state.liveRuleProbeRule = res.rule
+                state.liveRuleProbeChain = res.chain
+            } else {
+                state.liveRuleProbeFailed = true
+            }
+        }
+    }
+
     private var ruleTesterSection: some View {
         let localMatch = RuleTester.evaluate(
-            query: testQuery,
-            processName: testProcess,
+            query: state.ruleTestQuery,
+            processName: state.ruleTestProcess,
             rules: state.activeRules,
             nodes: state.proxyNodes
         )
@@ -126,7 +145,7 @@ struct RulesView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("路由规则测试器")
                         .font(.title3.weight(.semibold))
-                    Text("输入域名/网址（可选填进程名），即时预览命中规则；点「实测内核」可精确验证 RuleSet 与 GEOIP。")
+                    Text("输入域名/网址（可选填进程名），即时预览命中规则；按回车或点「实测内核」可精确验证 RuleSet 与 GEOIP。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -134,21 +153,19 @@ struct RulesView: View {
             }
 
             HStack(spacing: 8) {
-                SCSearchField(placeholder: "例如 https://antigravity.google 或 mempool.com", text: $testQuery, maxWidth: nil)
-                SCSearchField(placeholder: "进程名（可选）", text: $testProcess, maxWidth: 180)
-                Button {
-                    let query = testQuery
-                    let normalized = RuleTester.normalizeHost(query)
-                    liveProbeFailed = false
-                    liveProbeResult = nil
-                    Task {
-                        if let res = await state.probeRouteLive(urlOrHost: query) {
-                            liveProbeResult = (normalized, res.rule, res.chain)
-                        } else {
-                            liveProbeFailed = true
-                        }
-                    }
-                } label: {
+                SCSearchField(
+                    placeholder: "例如 https://antigravity.google 或 mempool.com",
+                    text: $state.ruleTestQuery,
+                    maxWidth: nil,
+                    onSubmit: runLiveRouteProbe
+                )
+                SCSearchField(
+                    placeholder: "进程名（可选）",
+                    text: $state.ruleTestProcess,
+                    maxWidth: 180,
+                    onSubmit: runLiveRouteProbe
+                )
+                Button(action: runLiveRouteProbe) {
                     if state.isProbingRoute {
                         ProgressView().controlSize(.small)
                     } else {
@@ -157,20 +174,20 @@ struct RulesView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(state.isProbingRoute || RuleTester.normalizeHost(testQuery).isEmpty)
+                .disabled(state.isProbingRoute || RuleTester.normalizeHost(state.ruleTestQuery).isEmpty)
             }
 
-            if let live = liveProbeResult, live.host == RuleTester.normalizeHost(testQuery) {
+            if !state.liveRuleProbeHost.isEmpty && state.liveRuleProbeHost == RuleTester.normalizeHost(state.ruleTestQuery) {
                 HStack(spacing: 8) {
                     SCBadgePill(text: "内核实测", color: .green, filled: true)
-                    Text(live.rule)
+                    Text(state.liveRuleProbeRule)
                         .font(.system(.caption, design: .monospaced).weight(.medium))
                     Image(systemName: "arrow.right")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    Text(live.chain.joined(separator: " → "))
+                    Text(state.liveRuleProbeChain.joined(separator: " → "))
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(live.chain.contains("DIRECT") ? Color.green : Color.accentColor)
+                        .foregroundStyle(state.liveRuleProbeChain.contains("DIRECT") ? Color.green : Color.accentColor)
                     Spacer()
                 }
                 .padding(.horizontal, 10)
@@ -200,7 +217,7 @@ struct RulesView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .background(RoundedRectangle(cornerRadius: 8).fill(SCTheme.subtleSurface))
-            } else if liveProbeFailed && !testQuery.isEmpty {
+            } else if state.liveRuleProbeFailed && !state.ruleTestQuery.isEmpty {
                 Text("内核实测未抓到匹配日志，请确认网址可访问或查看「日志」页。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -304,27 +321,11 @@ struct RulesView: View {
                 }
                 Spacer()
                 if !state.customRules.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField("搜索优先规则...", text: $customSearchText)
-                            .textFieldStyle(.plain)
-                        if !customSearchText.isEmpty {
-                            Button {
-                                customSearchText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.10)))
-                    .frame(maxWidth: 190)
+                    SCSearchField(
+                        placeholder: "搜索优先规则...",
+                        text: $state.customRuleSearchText,
+                        maxWidth: 190
+                    )
                 }
                 Button {
                     showAddSheet = true
@@ -350,7 +351,7 @@ struct RulesView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
             } else {
-                let isFilteringCustom = !customSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let isFilteringCustom = !state.customRuleSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 VStack(spacing: 6) {
                     ForEach(filteredCustomRules, id: \.rule.id) { item in
                         let index = item.index
@@ -478,9 +479,12 @@ struct RulesView: View {
                 Text("当前生效规则 (\(filteredActiveRules.count))")
                     .font(.title3.weight(.semibold))
                 Spacer()
-                TextField("搜索规则...", text: $searchText)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 220)
+                SCSearchField(
+                    placeholder: "搜索规则...",
+                    text: $state.ruleSearchText,
+                    maxWidth: 230,
+                    focus: $isActiveSearchFocused
+                )
             }
 
             LazyVStack(spacing: 4) {
@@ -681,6 +685,9 @@ private struct CustomRuleEditorSheet: View {
                         : "匹配内容（例如 claude.ai / WeChat）",
                     text: $payload
                 )
+                .onSubmit {
+                    saveAndDismiss()
+                }
 
                 if type != .raw {
                     Picker("出站目标", selection: $target) {
@@ -700,16 +707,7 @@ private struct CustomRuleEditorSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                 Button("保存并应用") {
-                    let rule = CustomRule(
-                        id: existing?.id ?? UUID(),
-                        enabled: existing?.enabled ?? true,
-                        type: type,
-                        payload: payload.trimmingCharacters(in: .whitespacesAndNewlines),
-                        target: type == .raw ? "" : target,
-                        noResolve: noResolve
-                    )
-                    onSave(rule)
-                    dismiss()
+                    saveAndDismiss()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -727,6 +725,21 @@ private struct CustomRuleEditorSheet: View {
                 target = availableTargets.first ?? "DIRECT"
             }
         }
+    }
+
+    private func saveAndDismiss() {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let rule = CustomRule(
+            id: existing?.id ?? UUID(),
+            enabled: existing?.enabled ?? true,
+            type: type,
+            payload: trimmed,
+            target: type == .raw ? "" : target,
+            noResolve: noResolve
+        )
+        onSave(rule)
+        dismiss()
     }
 
     private var targetChoices: [String] {
