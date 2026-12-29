@@ -333,6 +333,62 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertTrue(state.settings.hideInfoNodes)
         XCTAssertFalse(state.settings.sortProxiesByDelay)
         XCTAssertFalse(state.settings.hideTimedOutProxies)
+        XCTAssertEqual(state.settings.proxyViewStyle, .compact)
+        XCTAssertFalse(state.settings.hideReadOnlyGroups)
+        XCTAssertFalse(state.settings.autoFailoverEnabled)
+        XCTAssertTrue(state.settings.globalHotkeysEnabled)
+    }
+
+    func testRuleTemplatesAndBatchRuleParser() {
+        let aiRules = RuleTemplateCatalog.rules(for: .aiServices, proxyTarget: "PROXY")
+        XCTAssertGreaterThanOrEqual(aiRules.count, 5)
+        XCTAssertTrue(aiRules.contains { $0.payload == "antigravity.google" && $0.target == "PROXY" })
+
+        let lanRules = RuleTemplateCatalog.rules(for: .lanDirect, proxyTarget: "PROXY")
+        XCTAssertTrue(lanRules.allSatisfy { $0.type == .ipCIDR && $0.target == "DIRECT" && $0.noResolve })
+
+        let batch = """
+        # comment line
+        example.com
+
+        DOMAIN-SUFFIX,github.com,PROXY
+        IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+        AND,((PROCESS-NAME,foo),(NETWORK,udp)),REJECT
+        """
+        let parsed = BatchRuleParser.parse(text: batch, defaultType: .domainSuffix, defaultTarget: "DIRECT")
+        XCTAssertEqual(parsed.count, 4)
+        XCTAssertEqual(parsed[0].formattedRule, "DOMAIN-SUFFIX,example.com,DIRECT")
+        XCTAssertEqual(parsed[1].formattedRule, "DOMAIN-SUFFIX,github.com,PROXY")
+        XCTAssertEqual(parsed[2].formattedRule, "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
+        XCTAssertEqual(parsed[3].type, .raw)
+    }
+
+    func testConnectionAggregatorGroupByProcess() {
+        let conns = [
+            MihomoConnection(
+                id: "1",
+                metadata: MihomoConnectionMetadata(host: "a.com", process: "curl"),
+                upload: 10, download: 20, start: "", chains: ["US-1", "PROXY"], rule: "Match", rulePayload: ""
+            ),
+            MihomoConnection(
+                id: "2",
+                metadata: MihomoConnectionMetadata(host: "b.com", process: "Chrome"),
+                upload: 100, download: 200, start: "", chains: ["DIRECT"], rule: "RuleSet", rulePayload: "cn"
+            ),
+            MihomoConnection(
+                id: "3",
+                metadata: MihomoConnectionMetadata(host: "c.com", process: "Chrome"),
+                upload: 50, download: 50, start: "", chains: ["US-1", "PROXY"], rule: "Match", rulePayload: ""
+            )
+        ]
+        let groups = ConnectionAggregator.groupByProcess(conns)
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertEqual(groups[0].process, "Chrome")
+        XCTAssertEqual(groups[0].connectionCount, 2)
+        XCTAssertEqual(groups[0].totalUpload, 150)
+        XCTAssertEqual(groups[0].totalDownload, 250)
+        XCTAssertEqual(groups[1].process, "curl")
+        XCTAssertEqual(groups[1].totalTraffic, 30)
     }
 
     func testProxyNodeClassifierDetectsInfoNodes() {

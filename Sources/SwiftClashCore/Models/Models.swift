@@ -249,6 +249,20 @@ public struct CustomRule: Codable, Identifiable, Equatable, Sendable {
 
 // MARK: - App Settings & Persisted State
 
+public enum ProxyViewStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    case compact
+    case grid
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .compact: return "紧凑列表"
+        case .grid: return "卡片网格"
+        }
+    }
+}
+
 public struct AppSettings: Codable, Equatable, Sendable {
     public var mixedPort: Int
     public var allowLan: Bool
@@ -273,6 +287,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var hideInfoNodes: Bool
     public var sortProxiesByDelay: Bool
     public var hideTimedOutProxies: Bool
+    public var proxyViewStyle: ProxyViewStyle
+    public var hideReadOnlyGroups: Bool
+    public var autoFailoverEnabled: Bool
+    public var globalHotkeysEnabled: Bool
     public var customMihomoPath: String
     public var delayTestURL: String
     public var delayTestTimeoutMs: Int
@@ -313,6 +331,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hideInfoNodes: Bool = true,
         sortProxiesByDelay: Bool = false,
         hideTimedOutProxies: Bool = false,
+        proxyViewStyle: ProxyViewStyle = .compact,
+        hideReadOnlyGroups: Bool = false,
+        autoFailoverEnabled: Bool = false,
+        globalHotkeysEnabled: Bool = true,
         customMihomoPath: String = "",
         delayTestURL: String = "https://www.gstatic.com/generate_204",
         delayTestTimeoutMs: Int = 5000
@@ -340,6 +362,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.hideInfoNodes = hideInfoNodes
         self.sortProxiesByDelay = sortProxiesByDelay
         self.hideTimedOutProxies = hideTimedOutProxies
+        self.proxyViewStyle = proxyViewStyle
+        self.hideReadOnlyGroups = hideReadOnlyGroups
+        self.autoFailoverEnabled = autoFailoverEnabled
+        self.globalHotkeysEnabled = globalHotkeysEnabled
         self.customMihomoPath = customMihomoPath
         self.delayTestURL = delayTestURL
         self.delayTestTimeoutMs = delayTestTimeoutMs
@@ -370,6 +396,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.hideInfoNodes = try c.decodeIfPresent(Bool.self, forKey: .hideInfoNodes) ?? true
         self.sortProxiesByDelay = try c.decodeIfPresent(Bool.self, forKey: .sortProxiesByDelay) ?? false
         self.hideTimedOutProxies = try c.decodeIfPresent(Bool.self, forKey: .hideTimedOutProxies) ?? false
+        self.proxyViewStyle = try c.decodeIfPresent(ProxyViewStyle.self, forKey: .proxyViewStyle) ?? .compact
+        self.hideReadOnlyGroups = try c.decodeIfPresent(Bool.self, forKey: .hideReadOnlyGroups) ?? false
+        self.autoFailoverEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoFailoverEnabled) ?? false
+        self.globalHotkeysEnabled = try c.decodeIfPresent(Bool.self, forKey: .globalHotkeysEnabled) ?? true
         self.customMihomoPath = try c.decodeIfPresent(String.self, forKey: .customMihomoPath) ?? ""
         self.delayTestURL = try c.decodeIfPresent(String.self, forKey: .delayTestURL) ?? "https://www.gstatic.com/generate_204"
         self.delayTestTimeoutMs = try c.decodeIfPresent(Int.self, forKey: .delayTestTimeoutMs) ?? 5000
@@ -1022,6 +1052,216 @@ public struct MihomoRuntimeConfig: Codable, Equatable, Sendable {
         self.mode = mode
         self.findProcessMode = findProcessMode
         self.logLevel = logLevel
+    }
+}
+
+// MARK: - Rule Templates & Batch Parser
+
+public enum RuleTemplate: String, CaseIterable, Identifiable, Sendable {
+    case aiServices
+    case devTools
+    case cnDirect
+    case lanDirect
+    case adReject
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .aiServices: return "AI 服务走代理"
+        case .devTools: return "开发工具走代理"
+        case .cnDirect: return "常用国内服务直连"
+        case .lanDirect: return "局域网私有 IP 直连"
+        case .adReject: return "常见广告与统计拦截"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .aiServices: return "sparkles"
+        case .devTools: return "hammer"
+        case .cnDirect: return "house"
+        case .lanDirect: return "network"
+        case .adReject: return "hand.raised"
+        }
+    }
+}
+
+public enum RuleTemplateCatalog {
+    public static func rules(for template: RuleTemplate, proxyTarget: String) -> [CustomRule] {
+        switch template {
+        case .aiServices:
+            return [
+                "openai.com",
+                "chatgpt.com",
+                "claude.ai",
+                "anthropic.com",
+                "gemini.google.com",
+                "antigravity.google",
+                "googleapis.com"
+            ].map { CustomRule(type: .domainSuffix, payload: $0, target: proxyTarget) }
+        case .devTools:
+            return [
+                "github.com",
+                "githubusercontent.com",
+                "npmjs.org",
+                "pypi.org",
+                "docker.io",
+                "brew.sh"
+            ].map { CustomRule(type: .domainSuffix, payload: $0, target: proxyTarget) }
+        case .cnDirect:
+            return [
+                "apple.com",
+                "icloud.com",
+                "weixin.qq.com",
+                "feishu.cn",
+                "larkoffice.com",
+                "dingtalk.com"
+            ].map { CustomRule(type: .domainSuffix, payload: $0, target: "DIRECT") }
+        case .lanDirect:
+            return [
+                "10.0.0.0/8",
+                "172.16.0.0/12",
+                "192.168.0.0/16"
+            ].map { CustomRule(type: .ipCIDR, payload: $0, target: "DIRECT", noResolve: true) }
+        case .adReject:
+            return [
+                "doubleclick.net",
+                "googlesyndication.com",
+                "google-analytics.com"
+            ].map { CustomRule(type: .domainSuffix, payload: $0, target: "REJECT") }
+        }
+    }
+}
+
+public enum BatchRuleParser {
+    private static let rawPrefixes: [String] = [
+        "DOMAIN-SUFFIX,", "DOMAIN,", "DOMAIN-KEYWORD,",
+        "IP-CIDR,", "IP-CIDR6,", "PROCESS-NAME,",
+        "GEOIP,", "GEOSITE,", "RULE-SET,",
+        "AND,", "OR,", "NOT,", "MATCH,"
+    ]
+
+    public static func parse(
+        text: String,
+        defaultType: CustomRuleType,
+        defaultTarget: String,
+        noResolve: Bool = false
+    ) -> [CustomRule] {
+        let lines = text.split(whereSeparator: \.isNewline)
+        var result: [CustomRule] = []
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            let upper = line.uppercased()
+            if rawPrefixes.contains(where: { upper.hasPrefix($0) }) {
+                let parts = line.split(separator: ",", omittingEmptySubsequences: false).map {
+                    $0.trimmingCharacters(in: .whitespaces)
+                }
+                if parts.count >= 3,
+                   let parsedType = CustomRuleType(rawValue: parts[0].uppercased()),
+                   parsedType != .raw,
+                   !parts[1].isEmpty,
+                   !parts[2].isEmpty {
+                    let hasNoResolve = parts.count >= 4 && parts[3].lowercased() == "no-resolve"
+                    result.append(CustomRule(
+                        enabled: true,
+                        type: parsedType,
+                        payload: parts[1],
+                        target: parts[2],
+                        noResolve: parsedType.supportsNoResolve && hasNoResolve
+                    ))
+                } else {
+                    result.append(CustomRule(enabled: true, type: .raw, payload: line, target: ""))
+                }
+            } else {
+                result.append(CustomRule(
+                    enabled: true,
+                    type: defaultType,
+                    payload: line,
+                    target: defaultType == .raw ? "" : defaultTarget,
+                    noResolve: defaultType.supportsNoResolve && noResolve
+                ))
+            }
+        }
+        return result
+    }
+}
+
+// MARK: - Process Connection Aggregation & Diagnostics
+
+public struct ProcessConnectionGroup: Identifiable, Equatable, Sendable {
+    public var id: String { process }
+    public let process: String
+    public let connectionCount: Int
+    public let totalUpload: Int64
+    public let totalDownload: Int64
+    public let chains: [String]
+    public let rules: [String]
+    public let topHosts: [String]
+    public let connectionIds: [String]
+
+    public var totalTraffic: Int64 {
+        totalUpload + totalDownload
+    }
+}
+
+public enum ConnectionAggregator {
+    public static func groupByProcess(_ connections: [MihomoConnection]) -> [ProcessConnectionGroup] {
+        var buckets: [String: [MihomoConnection]] = [:]
+        for conn in connections {
+            buckets[conn.displayProcess, default: []].append(conn)
+        }
+        return buckets.map { process, items in
+            let upload = items.reduce(Int64(0)) { $0 + $1.upload }
+            let download = items.reduce(Int64(0)) { $0 + $1.download }
+            var chainSet = Set<String>()
+            var ruleSet = Set<String>()
+            var hostCounts: [String: Int64] = [:]
+            for item in items {
+                let c = item.chainSummary
+                if !c.isEmpty { chainSet.insert(c) }
+                let r = item.rulePayload.isEmpty ? item.rule : "\(item.rule)(\(item.rulePayload))"
+                if !r.isEmpty { ruleSet.insert(r) }
+                let h = item.displayHost
+                if h != "-" {
+                    hostCounts[h, default: 0] += item.upload + item.download
+                }
+            }
+            let topHosts = hostCounts
+                .sorted { a, b in a.value != b.value ? a.value > b.value : a.key < b.key }
+                .prefix(3)
+                .map(\.key)
+            return ProcessConnectionGroup(
+                process: process,
+                connectionCount: items.count,
+                totalUpload: upload,
+                totalDownload: download,
+                chains: chainSet.sorted(),
+                rules: ruleSet.sorted(),
+                topHosts: Array(topHosts),
+                connectionIds: items.map(\.id)
+            )
+        }
+        .sorted { a, b in
+            if a.totalTraffic != b.totalTraffic { return a.totalTraffic > b.totalTraffic }
+            if a.connectionCount != b.connectionCount { return a.connectionCount > b.connectionCount }
+            return a.process < b.process
+        }
+    }
+}
+
+public struct DiagnosticCheckItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let passed: Bool
+    public let detail: String
+
+    public init(id: String, title: String, passed: Bool, detail: String) {
+        self.id = id
+        self.title = title
+        self.passed = passed
+        self.detail = detail
     }
 }
 
