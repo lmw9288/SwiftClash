@@ -138,6 +138,7 @@ public final class AppState {
 
     public var onStatusBarNeedsUpdate: (() -> Void)?
     public var onOpenMainWindow: ((DashboardTab?) -> Void)?
+    public var onActivationPolicyNeedsUpdate: (() -> Void)?
 
     public init() {
         self.processManager = MihomoProcessManager(pidFileURL: storage.pidFileURL)
@@ -1361,6 +1362,7 @@ public final class AppState {
         for groupName in orderedGroupNames where groupName != "GLOBAL" {
             for member in proxyNodes[groupName]?.all ?? [] {
                 guard member != "DIRECT", member != "REJECT" else { continue }
+                if settings.hideInfoNodes && ProxyNodeClassifier.isInfoNode(member) { continue }
                 if let node = proxyNodes[member], !node.isGroup, seen.insert(member).inserted {
                     uniqueLeafs.append(member)
                 }
@@ -1398,6 +1400,22 @@ public final class AppState {
         persistState()
     }
 
+    public func setSilentLaunch(_ enabled: Bool) {
+        settings.silentLaunch = enabled
+        persistState()
+    }
+
+    public func setShowInDock(_ enabled: Bool) {
+        settings.showInDock = enabled
+        persistState()
+        onActivationPolicyNeedsUpdate?()
+    }
+
+    public func setHideInfoNodes(_ enabled: Bool) {
+        settings.hideInfoNodes = enabled
+        persistState()
+    }
+
     // MARK: - Favorites & Select Fastest
 
     public func isFavoriteProxy(_ name: String) -> Bool {
@@ -1421,6 +1439,7 @@ public final class AppState {
         }
         let candidates = members.filter { member in
             guard member != "DIRECT", member != "REJECT" else { return false }
+            if settings.hideInfoNodes && ProxyNodeClassifier.isInfoNode(member) { return false }
             return proxyNodes[member] != nil
         }
         guard !candidates.isEmpty else { return }
@@ -1586,6 +1605,7 @@ public final class AppState {
 
         let targets = nodeNames.filter { name in
             guard let n = proxyNodes[name] else { return false }
+            if settings.hideInfoNodes && ProxyNodeClassifier.isInfoNode(name) { return false }
             return !n.isGroup && name != "DIRECT" && name != "REJECT"
         }
         let testList = targets.isEmpty ? nodeNames : targets

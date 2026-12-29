@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem!
     private var popover = NSPopover()
     private var mainWindow: NSWindow?
+    private var popoverDismissMonitor: Any?
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -40,13 +41,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appState.onOpenMainWindow = { [weak self] tab in
             self?.openMainWindow(tab: tab)
         }
+        appState.onActivationPolicyNeedsUpdate = { [weak self] in
+            self?.syncActivationPolicy()
+        }
 
-        openMainWindow(tab: .proxies)
+        if !appState.settings.silentLaunch {
+            openMainWindow(tab: .proxies)
+        } else {
+            syncActivationPolicy()
+        }
 
         Task {
             await appState.bootstrap()
             updateStatusItemAppearance()
         }
+    }
+
+    private func syncActivationPolicy() {
+        let shouldBeRegular = appState.settings.showInDock || (mainWindow?.isVisible == true)
+        NSApp.setActivationPolicy(shouldBeRegular ? .regular : .accessory)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -241,11 +254,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func togglePopover(_ sender: NSStatusBarButton) {
         if popover.isShown {
-            popover.performClose(nil)
+            closePopover()
         } else {
+            NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
+            popoverDismissMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+                Task { @MainActor in
+                    self?.closePopover()
+                }
+            }
         }
+    }
+
+    private func closePopover() {
+        popover.performClose(nil)
+        if let monitor = popoverDismissMonitor {
+            NSEvent.removeMonitor(monitor)
+            popoverDismissMonitor = nil
+        }
+    }
+
+    private func primarySelectableGroupName() -> String? {
+        appState.orderedGroupNames.first { $0 != "GLOBAL" && (appState.proxyNodes[$0]?.isSelectable ?? false) }
     }
 
     private func showQuickContextMenu(_ sender: NSStatusBarButton) {
@@ -255,6 +286,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(.separator())
+
+        if let groupName = primarySelectableGroupName(),
+           let group = appState.proxyNodes[groupName],
+           let members = group.all, !members.isEmpty {
+            let nodeMenu = NSMenu()
+            let favorites = appState.settings.favoriteProxies.filter { members.contains($0) }
+            if !favorites.isEmpty {
+                for name in favorites {
+                    let flag = ProxyRegionClassifier.classify(name).flag
+                    let delay = appState.proxyNodes[name]?.latestDelay.map { "  \($0)ms" } ?? ""
+                    let item = NSMenuItem(title: "★ \(flag) \(name)\(delay)", action: #selector(selectQuickNodeFromMenu(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = [groupName, name]
+                    item.state = group.now == name ? .on : .off
+                    nodeMenu.addItem(item)
+                }
+                nodeMenu.addItem(.separator())
+            }
+
+            let visibleMembers = members.filter { name in
+                if appState.settings.hideInfoNodes && ProxyNodeClassifier.isInfoNode(name) { return false }
+                return true
+            }
+            for name in visibleMembers.prefix(40) {
+                let flag = ProxyRegionClassifier.classify(name).flag
+                let prefix = flag == "🌐" ? "" : "\(flag) "
+                let delay = appState.proxyNodes[name]?.latestDelay.map { "  \($0)ms" } ?? ""
+                let item = NSMenuItem(title: "\(prefix)\(name)\(delay)", action: #selector(selectQuickNodeFromMenu(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = [groupName, name]
+                item.state = group.now == name ? .on : .off
+                nodeMenu.addItem(item)
+            }
+            let nodeParent = NSMenuItem(title: "切换节点（\(groupName)）", action: nil, keyEquivalent: "")
+            nodeParent.submenu = nodeMenu
+            menu.addItem(nodeParent)
+
+            let fastestItem = NSMenuItem(title: "一键选最快节点", action: #selector(selectFastestFromMenu(_:)), keyEquivalent: "")
+            fastestItem.target = self
+            fastestItem.representedObject = groupName
+            menu.addItem(fastestItem)
+            menu.addItem(.separator())
+        }
 
         let modeMenu = NSMenu()
         for mode in ProxyMode.allCases {
@@ -303,6 +377,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem.menu = menu
         sender.performClick(nil)
         statusItem.menu = nil
+    }
+
+    @objc private func selectQuickNodeFromMenu(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [String], pair.count == 2 else { return }
+        Task { await appState.selectProxy(group: pair[0], node: pair[1]) }
+    }
+
+    @objc private func selectFastestFromMenu(_ sender: NSMenuItem) {
+        guard let groupName = sender.representedObject as? String else { return }
+        Task { await appState.selectFastestProxy(in: groupName) }
     }
 
     @objc private func selectModeFromMenu(_ sender: NSMenuItem) {
@@ -385,7 +469,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         if notification.object as? NSWindow === mainWindow {
-            NSApp.setActivationPolicy(.accessory)
+            DispatchQueue.main.async { [weak self] in
+                self?.syncActivationPolicy()
+            }
         }
     }
 }
