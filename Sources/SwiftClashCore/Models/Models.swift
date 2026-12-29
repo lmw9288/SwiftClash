@@ -257,6 +257,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var logLevel: LogLevel
     public var systemProxyEnabled: Bool
     public var proxyGuardEnabled: Bool
+    public var privilegedCoreEnabled: Bool
     public var tunEnabled: Bool
     public var tunStack: TunStack
     public var dnsMode: DnsMode
@@ -287,6 +288,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         logLevel: LogLevel = .info,
         systemProxyEnabled: Bool = false,
         proxyGuardEnabled: Bool = true,
+        privilegedCoreEnabled: Bool = false,
         tunEnabled: Bool = false,
         tunStack: TunStack = .gvisor,
         dnsMode: DnsMode = .fakeIP,
@@ -304,6 +306,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.logLevel = logLevel
         self.systemProxyEnabled = systemProxyEnabled
         self.proxyGuardEnabled = proxyGuardEnabled
+        self.privilegedCoreEnabled = privilegedCoreEnabled
         self.tunEnabled = tunEnabled
         self.tunStack = tunStack
         self.dnsMode = dnsMode
@@ -324,6 +327,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.logLevel = try c.decodeIfPresent(LogLevel.self, forKey: .logLevel) ?? .info
         self.systemProxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemProxyEnabled) ?? false
         self.proxyGuardEnabled = try c.decodeIfPresent(Bool.self, forKey: .proxyGuardEnabled) ?? true
+        self.privilegedCoreEnabled = try c.decodeIfPresent(Bool.self, forKey: .privilegedCoreEnabled) ?? false
         self.tunEnabled = try c.decodeIfPresent(Bool.self, forKey: .tunEnabled) ?? false
         self.tunStack = try c.decodeIfPresent(TunStack.self, forKey: .tunStack) ?? .gvisor
         self.dnsMode = try c.decodeIfPresent(DnsMode.self, forKey: .dnsMode) ?? .fakeIP
@@ -613,6 +617,32 @@ public struct MihomoLogEntry: Codable, Equatable, Identifiable, Sendable {
 
     public var level: LogLevel {
         LogLevel(rawValue: type.lowercased()) ?? .info
+    }
+}
+
+public struct MihomoRuntimeConfig: Codable, Equatable, Sendable {
+    public let mixedPort: Int?
+    public let mode: String?
+    public let findProcessMode: String?
+    public let logLevel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case mixedPort = "mixed-port"
+        case mode
+        case findProcessMode = "find-process-mode"
+        case logLevel = "log-level"
+    }
+
+    public init(
+        mixedPort: Int? = nil,
+        mode: String? = nil,
+        findProcessMode: String? = nil,
+        logLevel: String? = nil
+    ) {
+        self.mixedPort = mixedPort
+        self.mode = mode
+        self.findProcessMode = findProcessMode
+        self.logLevel = logLevel
     }
 }
 

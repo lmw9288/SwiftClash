@@ -227,7 +227,29 @@ final class MihomoAndParserTests: XCTestCase {
         let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(legacyJSON.utf8))
         XCTAssertEqual(decoded.mixedPort, 7897)
         XCTAssertTrue(decoded.proxyGuardEnabled)
+        XCTAssertFalse(decoded.privilegedCoreEnabled)
         XCTAssertEqual(decoded.bypassDomains, ["localhost"])
+    }
+
+    func testMihomoRuntimeConfigAndHelperCredentialsDecoding() throws {
+        let cfgJSON = """
+        {
+          "mixed-port": 7890,
+          "mode": "rule",
+          "find-process-mode": "always",
+          "log-level": "info"
+        }
+        """
+        let cfg = try JSONDecoder().decode(MihomoRuntimeConfig.self, from: Data(cfgJSON.utf8))
+        XCTAssertEqual(cfg.mixedPort, 7890)
+        XCTAssertEqual(cfg.mode, "rule")
+        XCTAssertEqual(cfg.findProcessMode, "always")
+        XCTAssertEqual(cfg.logLevel, "info")
+
+        let creds = PrivilegedHelperCredentials(port: 19097, secret: "deadbeef1234")
+        let encoded = try JSONEncoder().encode(creds)
+        let decoded = try JSONDecoder().decode(PrivilegedHelperCredentials.self, from: encoded)
+        XCTAssertEqual(decoded, creds)
     }
 
     func testParsePrimaryInterfaceAndServiceMap() {

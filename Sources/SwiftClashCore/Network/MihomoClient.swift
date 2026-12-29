@@ -187,6 +187,12 @@ public actor MihomoClient {
         return try decode(MihomoRulesResponse.self, from: data).rules
     }
 
+    public func fetchConfigs() async throws -> MihomoRuntimeConfig {
+        let url = try makeHTTPURL(path: "/configs")
+        let data = try await send(authorizedRequest(url: url))
+        return try decode(MihomoRuntimeConfig.self, from: data)
+    }
+
     public func patchMode(_ mode: ProxyMode) async throws {
         let url = try makeHTTPURL(path: "/configs")
         let payload = try JSONSerialization.data(withJSONObject: ["mode": mode.rawValue])
@@ -197,6 +203,22 @@ public actor MihomoClient {
         let url = try makeHTTPURL(path: "/configs")
         let payload = try JSONSerialization.data(withJSONObject: ["mixed-port": port])
         _ = try await send(authorizedRequest(url: url, method: "PATCH", body: payload))
+    }
+
+    public func disableListeners() async throws {
+        let url = try makeHTTPURL(path: "/configs")
+        let body: [String: Any] = [
+            "mixed-port": 0,
+            "tun": ["enable": false]
+        ]
+        let payload = try JSONSerialization.data(withJSONObject: body)
+        _ = try await send(authorizedRequest(url: url, method: "PATCH", body: payload))
+    }
+
+    public func restartCore() async throws {
+        let url = try makeHTTPURL(path: "/restart")
+        let payload = Data("{}".utf8)
+        _ = try await send(authorizedRequest(url: url, method: "POST", body: payload))
     }
 
     public func reloadConfig(path: String) async throws {
