@@ -64,13 +64,22 @@ public enum ConfigCompiler {
 
         var sections = parseTopLevelSections(source)
 
-        // 1. Apply optional raw override YAML (replaces matching top-level keys or appends new ones).
+        // 1. Apply optional raw override YAML (supports Clash Verge `append-proxy-groups` and `prepend-rules` directives).
+        var overridePrependedRules: [String] = []
         let trimmedOverride = stripBOMAndNormalize(rawOverrideYAML).trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedOverride.isEmpty {
             let overrideSections = parseTopLevelSections(trimmedOverride)
             for overrideSection in overrideSections {
-                guard overrideSection.key != nil else { continue }
-                replaceOrAppend(section: overrideSection, in: &sections)
+                guard let key = overrideSection.key else { continue }
+                if key == "append-proxy-groups" {
+                    let bodyLines = trimTrailingBlankLines(Array(overrideSection.lines.dropFirst()))
+                    appendProxyGroups(bodyLines, in: &sections)
+                } else if key == "prepend-rules" {
+                    let bodyLines = trimTrailingBlankLines(Array(overrideSection.lines.dropFirst()))
+                    overridePrependedRules.append(contentsOf: extractRuleItems(from: bodyLines))
+                } else {
+                    replaceOrAppend(section: overrideSection, in: &sections)
+                }
             }
         }
 
@@ -88,13 +97,22 @@ public enum ConfigCompiler {
             }
         }
 
-        // 4. Prepend enabled custom rules to the top of `rules:`.
+        // 4. Prepend enabled custom rules (plus override `prepend-rules`) to the top of `rules:`.
         let enabledRules = customRules
-            .filter { $0.enabled && !$0.payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .filter { rule in
+                guard rule.enabled else { return false }
+                let hasPayload = !rule.payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if rule.type == .raw {
+                    return hasPayload
+                }
+                let hasTarget = !rule.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                return hasPayload && hasTarget
+            }
             .map { yamlQuoteIfNeeded($0.formattedRule) }
 
-        if !enabledRules.isEmpty {
-            prependRules(enabledRules, in: &sections)
+        let allPrependedRules = enabledRules + overridePrependedRules.map { yamlQuoteIfNeeded($0) }
+        if !allPrependedRules.isEmpty {
+            prependRules(allPrependedRules, in: &sections)
         }
 
         // 5. Build Layer 3 runtime header.
@@ -279,6 +297,61 @@ public enum ConfigCompiler {
             }
         }
         return nil
+    }
+
+    private static func reindentListBlock(_ lines: [String], to targetIndent: String) -> [String] {
+        guard let sourceIndent = detectListIndent(in: lines) else { return lines }
+        let sourceCount = sourceIndent.count
+        return lines.map { line in
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                return line
+            }
+            let leadingSpaces = line.prefix(while: { $0 == " " }).count
+            let stripped = String(line.dropFirst(min(leadingSpaces, sourceCount)))
+            return targetIndent + stripped
+        }
+    }
+
+    private static func appendProxyGroups(_ newGroupLines: [String], in sections: inout [CompiledSection]) {
+        guard !newGroupLines.isEmpty else { return }
+        guard let idx = sections.firstIndex(where: { $0.key == "proxy-groups" }) else {
+            let reindented = reindentListBlock(newGroupLines, to: "  ")
+            sections.append(CompiledSection(key: "proxy-groups", lines: ["proxy-groups:"] + reindented))
+            return
+        }
+
+        let existingLines = trimTrailingBlankLines(sections[idx].lines)
+        guard !existingLines.isEmpty else {
+            let reindented = reindentListBlock(newGroupLines, to: "  ")
+            sections[idx].lines = ["proxy-groups:"] + reindented
+            return
+        }
+
+        let header = existingLines[0]
+        let inlineValue = inlineValueAfterColon(header)
+        if let inlineValue, ["[]", "null", "~"].contains(inlineValue) {
+            let reindented = reindentListBlock(newGroupLines, to: "  ")
+            sections[idx].lines = ["proxy-groups:"] + reindented
+            return
+        }
+
+        let tail = Array(existingLines.dropFirst())
+        let targetIndent = detectListIndent(in: tail) ?? "  "
+        let reindented = reindentListBlock(newGroupLines, to: targetIndent)
+        sections[idx].lines = [header] + tail + reindented
+    }
+
+    private static func extractRuleItems(from lines: [String]) -> [String] {
+        lines.compactMap { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("- ") else { return nil }
+            var value = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            if (value.hasPrefix("'") && value.hasSuffix("'") && value.count >= 2)
+                || (value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2) {
+                value = String(value.dropFirst().dropLast())
+            }
+            return value.isEmpty ? nil : value
+        }
     }
 
     private static func inlineValueAfterColon(_ line: String) -> String? {

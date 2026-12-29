@@ -96,9 +96,11 @@ struct RulesView: View {
 
                             Spacer()
 
-                            Text(rule.target)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
+                            if !rule.target.isEmpty {
+                                Text(rule.target)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
 
                             Button {
                                 Task { await state.moveCustomRule(from: index, direction: -1) }
@@ -225,11 +227,18 @@ private struct AddCustomRuleSheet: View {
                     }
                 }
 
-                TextField("匹配内容（例如 claude.ai / WeChat）", text: $payload)
+                TextField(
+                    type == .raw
+                        ? "完整规则（例如 AND,((PROCESS-NAME,foo),(NETWORK,udp)),REJECT）"
+                        : "匹配内容（例如 claude.ai / WeChat）",
+                    text: $payload
+                )
 
-                Picker("出站目标", selection: $target) {
-                    ForEach(availableTargets, id: \.self) { t in
-                        Text(t).tag(t)
+                if type != .raw {
+                    Picker("出站目标", selection: $target) {
+                        ForEach(availableTargets, id: \.self) { t in
+                            Text(t).tag(t)
+                        }
                     }
                 }
 
@@ -247,7 +256,7 @@ private struct AddCustomRuleSheet: View {
                         enabled: true,
                         type: type,
                         payload: payload.trimmingCharacters(in: .whitespacesAndNewlines),
-                        target: target,
+                        target: type == .raw ? "" : target,
                         noResolve: noResolve
                     )
                     onSave(rule)

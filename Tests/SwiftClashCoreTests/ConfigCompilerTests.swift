@@ -171,4 +171,41 @@ final class ConfigCompilerTests: XCTestCase {
         XCTAssertTrue(compiled.contains("parse-pure-ip: true"))
         XCTAssertFalse(compiled.contains("enable: false\nrules:"))
     }
+
+    func testAppendProxyGroupsAndRawRules() {
+        let base = """
+        proxy-groups:
+            - { name: Main, type: select, proxies: [SG-1, DIRECT] }
+
+        rules:
+            - MATCH,Main
+        """
+        let override = """
+        append-proxy-groups:
+          - name: Antigravity
+            type: select
+            proxies:
+              - SG-1
+        prepend-rules:
+          - 'DOMAIN-SUFFIX,example.org,Antigravity'
+        """
+        let rawRule = CustomRule(
+            type: .raw,
+            payload: "AND,((PROCESS-NAME,app),(NETWORK,udp),(DST-PORT,443)),REJECT",
+            target: ""
+        )
+        let compiled = ConfigCompiler.compile(
+            baseYAML: base,
+            customRules: [rawRule],
+            rawOverrideYAML: override,
+            settings: AppSettings(),
+            controllerPort: 19090,
+            controllerSecret: "sec"
+        )
+        XCTAssertFalse(compiled.contains("append-proxy-groups:"))
+        XCTAssertFalse(compiled.contains("prepend-rules:"))
+        XCTAssertTrue(compiled.contains("    - { name: Main, type: select, proxies: [SG-1, DIRECT] }\n    - name: Antigravity\n      type: select\n      proxies:\n        - SG-1"))
+        XCTAssertTrue(compiled.contains("    - AND,((PROCESS-NAME,app),(NETWORK,udp),(DST-PORT,443)),REJECT"))
+        XCTAssertTrue(compiled.contains("    - DOMAIN-SUFFIX,example.org,Antigravity"))
+    }
 }

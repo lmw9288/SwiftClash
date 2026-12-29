@@ -189,6 +189,7 @@ public enum CustomRuleType: String, Codable, CaseIterable, Identifiable, Sendabl
     case ipCIDR = "IP-CIDR"
     case processName = "PROCESS-NAME"
     case geoIP = "GEOIP"
+    case raw = "RAW"
 
     public var id: String { rawValue }
 
@@ -200,6 +201,7 @@ public enum CustomRuleType: String, Codable, CaseIterable, Identifiable, Sendabl
         case .ipCIDR: return "IP 段"
         case .processName: return "进程名"
         case .geoIP: return "GeoIP"
+        case .raw: return "完整规则"
         }
     }
 
@@ -234,6 +236,9 @@ public struct CustomRule: Codable, Identifiable, Equatable, Sendable {
 
     public var formattedRule: String {
         let trimmedPayload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        if type == .raw {
+            return trimmedPayload
+        }
         let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
         if noResolve && type.supportsNoResolve {
             return "\(type.rawValue),\(trimmedPayload),\(trimmedTarget),no-resolve"
