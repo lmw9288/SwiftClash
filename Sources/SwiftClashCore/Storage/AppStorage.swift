@@ -31,6 +31,10 @@ public struct AppStorage: Sendable {
         baseDirectory.appendingPathComponent("mihomo.log", isDirectory: false)
     }
 
+    public var usageFileURL: URL {
+        baseDirectory.appendingPathComponent("usage-stats.json", isDirectory: false)
+    }
+
     public var installedMihomoURL: URL {
         binDirectory.appendingPathComponent("mihomo", isDirectory: false)
     }
@@ -74,6 +78,27 @@ public struct AppStorage: Sendable {
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(state)
         try data.write(to: stateFileURL, options: .atomic)
+    }
+
+    public func loadUsageStore() -> UsageStore {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: usageFileURL.path) else {
+            return UsageStore()
+        }
+        do {
+            let data = try Data(contentsOf: usageFileURL)
+            return try JSONDecoder().decode(UsageStore.self, from: data)
+        } catch {
+            return UsageStore()
+        }
+    }
+
+    public func saveUsageStore(_ store: UsageStore) throws {
+        try ensureDirectories()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(store)
+        try data.write(to: usageFileURL, options: .atomic)
     }
 
     public func profileFileURL(for profile: Profile) -> URL {

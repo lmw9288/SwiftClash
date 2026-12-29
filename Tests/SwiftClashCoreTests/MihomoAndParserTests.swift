@@ -459,4 +459,89 @@ final class MihomoAndParserTests: XCTestCase {
         let timed = await AsyncProcessRunner.run(executable: "/bin/sleep", arguments: ["5"], timeoutSeconds: 0.25)
         XCTAssertTrue(timed.timedOut)
     }
+
+    func testUsageTrackerIngestDeltaDeduplicationAndSummary() {
+        var tracker = UsageTracker()
+        let cal = Calendar.current
+        let day1 = cal.date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 12))!
+        let day0 = cal.date(byAdding: .day, value: -1, to: day1)!
+
+        let s1 = MihomoConnectionsSnapshot(
+            downloadTotal: 200,
+            uploadTotal: 100,
+            connections: [
+                MihomoConnection(
+                    id: "c1",
+                    metadata: MihomoConnectionMetadata(host: "antigravity.google", process: "Antigravity"),
+                    upload: 40, download: 60, start: "", chains: ["US-1", "三毛机场"], rule: "Match", rulePayload: ""
+                ),
+                MihomoConnection(
+                    id: "c2",
+                    metadata: MihomoConnectionMetadata(host: "feishu.cn", process: "Lark"),
+                    upload: 10, download: 20, start: "", chains: ["DIRECT"], rule: "RuleSet", rulePayload: "cn"
+                )
+            ]
+        )
+        XCTAssertTrue(tracker.ingest(snapshot: s1, now: day0))
+
+        // Second snapshot: c1 grows by +60/+40, c2 closed, global grew by +100/+100 -> residual +40/+60 captured.
+        let s2 = MihomoConnectionsSnapshot(
+            downloadTotal: 300,
+            uploadTotal: 200,
+            connections: [
+                MihomoConnection(
+                    id: "c1",
+                    metadata: MihomoConnectionMetadata(host: "antigravity.google", process: "Antigravity"),
+                    upload: 100, download: 100, start: "", chains: ["US-1", "三毛机场"], rule: "Match", rulePayload: ""
+                )
+            ]
+        )
+        XCTAssertTrue(tracker.ingest(snapshot: s2, now: day1))
+
+        // Duplicate snapshot adds zero.
+        XCTAssertFalse(tracker.ingest(snapshot: s2, now: day1))
+
+        // Simulated Mihomo restart (counters drop): must NOT produce negative values.
+        let sRestart = MihomoConnectionsSnapshot(
+            downloadTotal: 50,
+            uploadTotal: 20,
+            connections: [
+                MihomoConnection(
+                    id: "c1",
+                    metadata: MihomoConnectionMetadata(host: "antigravity.google", process: "Antigravity"),
+                    upload: 5, download: 5, start: "", chains: ["US-1", "三毛机场"], rule: "Match", rulePayload: ""
+                )
+            ]
+        )
+        XCTAssertFalse(tracker.ingest(snapshot: sRestart, now: day1))
+
+        let summary7 = tracker.store.summary(for: .last7Days, referenceDate: day1)
+        XCTAssertEqual(summary7.dailySeries.count, 7)
+        XCTAssertEqual(summary7.upload, 150) // s1(50) + s2(60+40)
+        XCTAssertEqual(summary7.download, 180) // s1(80) + s2(40+60)
+        XCTAssertEqual(summary7.proxyBytes, 200) // c1 total 100+100
+        XCTAssertEqual(summary7.directBytes, 30) // c2 total 10+20
+        XCTAssertEqual(summary7.topProcesses.first?.name, "Antigravity")
+        XCTAssertEqual(summary7.topNodes.first?.name, "US-1")
+        XCTAssertEqual(summary7.topHosts.first?.name, "antigravity.google")
+    }
+
+    func testAppStorageUsageStoreRoundTrip() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("SwiftClashUsageTest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let storage = AppStorage(baseDirectory: tempDir)
+        var store = UsageStore()
+        store.days["2026-12-29"] = DailyUsageRecord(
+            dateKey: "2026-12-29",
+            upload: 512,
+            download: 1024,
+            proxyBytes: 1200,
+            directBytes: 336,
+            byProcess: ["Chrome": TrafficTotals(upload: 512, download: 1024)]
+        )
+        try storage.saveUsageStore(store)
+        let loaded = storage.loadUsageStore()
+        XCTAssertEqual(loaded, store)
+    }
 }
