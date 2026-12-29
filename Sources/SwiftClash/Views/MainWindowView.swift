@@ -43,24 +43,26 @@ struct MainWindowView: View {
 
     var body: some View {
         NavigationSplitView {
-            VStack(spacing: 0) {
-                sidebarBrandHeader
-                Divider().padding(.horizontal, 12)
-                List(DashboardTab.allCases, selection: $state.selectedTab) { tab in
-                    HStack {
-                        Label(tab.title, systemImage: tab.icon)
-                        Spacer()
-                        if tab == .connections && !state.connections.isEmpty {
-                            SCBadgePill(text: "\(state.connections.count)")
-                        } else if tab == .rules && !state.customRules.isEmpty {
-                            SCBadgePill(text: "\(state.customRules.count)", color: .accentColor)
-                        }
+            List(DashboardTab.allCases, selection: $state.selectedTab) { tab in
+                HStack {
+                    Label(tab.title, systemImage: tab.icon)
+                    Spacer()
+                    if tab == .connections && !state.connections.isEmpty {
+                        SCBadgePill(text: "\(state.connections.count)")
+                    } else if tab == .rules && !state.customRules.isEmpty {
+                        SCBadgePill(text: "\(state.customRules.count)", color: .accentColor)
                     }
-                    .tag(tab)
                 }
-                .listStyle(.sidebar)
+                .tag(tab)
             }
+            .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 175, ideal: 200, max: 235)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    sidebarBrandHeader
+                    Divider().padding(.horizontal, 12)
+                }
+            }
             .safeAreaInset(edge: .bottom) {
                 sidebarStatusFooter
             }

@@ -584,9 +584,12 @@ struct PopoverView: View {
             .padding(.vertical, 8)
 
             if isExpanded, let allChildren = group.all, !allChildren.isEmpty {
-                let children = (!query.isEmpty && !group.name.lowercased().contains(query))
-                    ? allChildren.filter { $0.lowercased().contains(query) }
+                let visibleChildren = state.settings.hideInfoNodes
+                    ? allChildren.filter { !ProxyNodeClassifier.isInfoNode($0) }
                     : allChildren
+                let children = (!query.isEmpty && !group.name.lowercased().contains(query))
+                    ? visibleChildren.filter { $0.lowercased().contains(query) }
+                    : visibleChildren
                 Divider().padding(.horizontal, 8)
                 LazyVStack(spacing: 2) {
                     ForEach(children, id: \.self) { childName in

@@ -40,6 +40,7 @@ struct ProxiesView: View {
             for member in state.proxyNodes[groupName]?.all ?? [] {
                 guard let node = state.proxyNodes[member], !node.isGroup else { continue }
                 guard member != "DIRECT", member != "REJECT" else { continue }
+                if state.settings.hideInfoNodes && ProxyNodeClassifier.isInfoNode(member) { continue }
                 if uniqueNodes.insert(member).inserted {
                     let region = ProxyRegionClassifier.classify(member)
                     counts[region, default: 0] += 1
@@ -83,6 +84,10 @@ struct ProxiesView: View {
                     Menu {
                         Toggle("按延迟排序", isOn: $sortByDelay)
                         Toggle("隐藏超时节点", isOn: $hideTimedOut)
+                        Toggle("隐藏公告/流量伪节点", isOn: Binding(
+                            get: { state.settings.hideInfoNodes },
+                            set: { state.setHideInfoNodes($0) }
+                        ))
                         Divider()
                         Toggle("切节点自动断开旧连接", isOn: Binding(
                             get: { state.settings.closeConnectionsOnProxySwitch },
@@ -421,6 +426,10 @@ struct ProxiesView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                        if !group.isSelectable {
+                            SCBadgePill(text: "自动 · 只读", color: .orange)
+                                .help("此分组由内核自动测速选择，不可手动切换")
+                        }
                         Text("\(members.count) 节点")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
@@ -545,6 +554,9 @@ struct ProxiesView: View {
 
     private func filteredMembers(for group: MihomoProxyNode) -> [String] {
         var members = group.all ?? []
+        if state.settings.hideInfoNodes {
+            members = members.filter { !ProxyNodeClassifier.isInfoNode($0) }
+        }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !query.isEmpty && !(selectedRegion == nil && group.name.lowercased().contains(query)) {
             members = members.filter { $0.lowercased().contains(query) }
@@ -690,6 +702,7 @@ private struct ProxyNodeCard: View {
             RoundedRectangle(cornerRadius: SCTheme.innerRadius)
                 .strokeBorder(borderColor, lineWidth: isHighlighted ? 2.0 : 0.9)
         )
+        .opacity((selectable || isSelected) ? 1.0 : 0.78)
         .onHover { hovering in
             isHovered = hovering
         }

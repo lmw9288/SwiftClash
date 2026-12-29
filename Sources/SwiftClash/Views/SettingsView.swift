@@ -295,6 +295,21 @@ struct SettingsView: View {
                 set: { state.toggleLaunchAtLogin($0) }
             ))
 
+            Toggle("启动时静默驻留顶栏（不弹出主窗口）", isOn: Binding(
+                get: { state.settings.silentLaunch },
+                set: { state.setSilentLaunch($0) }
+            ))
+
+            Toggle("常驻 Dock 图标（关闭窗口后保留在 ⌘Tab）", isOn: Binding(
+                get: { state.settings.showInDock },
+                set: { state.setShowInDock($0) }
+            ))
+
+            Toggle("隐藏机场流量/到期/公告伪节点", isOn: Binding(
+                get: { state.settings.hideInfoNodes },
+                set: { state.setHideInfoNodes($0) }
+            ))
+
             Toggle("顶栏显示实时流量", isOn: Binding(
                 get: { state.settings.showSpeedInMenuBar },
                 set: { state.setShowSpeedInMenuBar($0) }
