@@ -263,7 +263,7 @@ public final class AppState {
                     )
                     try storage.writeRuntimeConfig(compiled)
                     try await tunHelperManager.writeRuntimeConfig(compiled)
-                    try await helperClient.reloadConfig(path: TunHelperManager.activeConfigPath)
+                    try await helperClient.reloadConfig(payload: compiled)
 
                     self.client = helperClient
                     self.usingPrivilegedCore = true
@@ -578,7 +578,7 @@ public final class AppState {
                 do {
                     try await activeClient.restartCore()
                 } catch {
-                    try await activeClient.reloadConfig(path: TunHelperManager.activeConfigPath)
+                    try await activeClient.reloadConfig(payload: compiled)
                 }
 
                 var version: MihomoVersion?
@@ -811,14 +811,12 @@ public final class AppState {
                 configURL: candidateURL
             )
             try storage.writeRuntimeConfig(compiled)
-            let reloadPath: String
             if usingPrivilegedCore {
                 try await tunHelperManager.writeRuntimeConfig(compiled)
-                reloadPath = TunHelperManager.activeConfigPath
+                try await client.reloadConfig(payload: compiled)
             } else {
-                reloadPath = storage.runtimeConfigURL.path
+                try await client.reloadConfig(path: storage.runtimeConfigURL.path)
             }
-            try await client.reloadConfig(path: reloadPath)
             coreStatus = .running(proxyPort: settings.mixedPort, controllerPort: port, privileged: usingPrivilegedCore)
             errorBanner = nil
 

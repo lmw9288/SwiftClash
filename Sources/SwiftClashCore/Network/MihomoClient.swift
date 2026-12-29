@@ -230,6 +230,15 @@ public actor MihomoClient {
         _ = try await send(authorizedRequest(url: url, method: "PUT", body: payload))
     }
 
+    public func reloadConfig(payload yaml: String) async throws {
+        let url = try makeHTTPURL(
+            path: "/configs",
+            queryItems: [URLQueryItem(name: "force", value: "true")]
+        )
+        let payload = try JSONSerialization.data(withJSONObject: ["path": "", "payload": yaml])
+        _ = try await send(authorizedRequest(url: url, method: "PUT", body: payload))
+    }
+
     public func closeConnection(id: String) async throws {
         let encoded = Self.encodeProxyPathComponent(id)
         let url = try makeHTTPURL(path: "/connections/\(encoded)")

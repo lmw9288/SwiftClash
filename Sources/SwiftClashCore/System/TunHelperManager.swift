@@ -157,6 +157,7 @@ public actor TunHelperManager {
 
         cat > "\(Self.runnerPath)" <<'EOF'
         #!/bin/sh
+        export SAFE_PATHS="\(Self.configDirPath)"
         exec "\(Self.mihomoCopyPath)" -d "\(Self.dataDirPath)" -f "\(Self.activeConfigPath)"
         EOF
         chown root:wheel "\(Self.runnerPath)"
