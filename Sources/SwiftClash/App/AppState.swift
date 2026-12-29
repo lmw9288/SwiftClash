@@ -1316,23 +1316,43 @@ public final class AppState {
     }
 
     private func buildOrderedGroupNames(from map: [String: MihomoProxyNode]) -> [String] {
-        var result: [String] = []
+        var orderedNonGlobal: [String] = []
+        var seen = Set<String>()
         if let globalAll = map["GLOBAL"]?.all {
-            for name in globalAll {
-                if let node = map[name], node.isGroup, name != "GLOBAL" {
-                    result.append(name)
+            for name in globalAll where name != "GLOBAL" {
+                if let node = map[name], node.isGroup, seen.insert(name).inserted {
+                    orderedNonGlobal.append(name)
                 }
             }
         }
-        for (name, node) in map where node.isGroup && name != "GLOBAL" {
-            if !result.contains(name) {
-                result.append(name)
-            }
-        }
-        if map["GLOBAL"] != nil && !result.contains("GLOBAL") {
+        let remaining = map.compactMap { name, node -> String? in
+            guard name != "GLOBAL", node.isGroup, !seen.contains(name) else { return nil }
+            return name
+        }.sorted()
+        orderedNonGlobal.append(contentsOf: remaining)
+
+        let selectable = orderedNonGlobal.filter { map[$0]?.isSelectable == true }
+        let readOnly = orderedNonGlobal.filter { map[$0]?.isSelectable != true }
+        var result = selectable + readOnly
+        if map["GLOBAL"] != nil {
             result.append("GLOBAL")
         }
         return result
+    }
+
+    private func recordRecentProxy(_ name: String) {
+        guard name != "DIRECT", name != "REJECT" else { return }
+        guard !ProxyNodeClassifier.isInfoNode(name) else { return }
+        guard proxyNodes[name]?.isGroup != true else { return }
+        var list = settings.recentProxies.filter { $0 != name }
+        list.insert(name, at: 0)
+        if list.count > 5 {
+            list = Array(list.prefix(5))
+        }
+        if settings.recentProxies != list {
+            settings.recentProxies = list
+            persistState()
+        }
     }
 
     public func selectProxy(group: String, node: String, forceCloseConnections: Bool? = nil) async {
@@ -1375,6 +1395,7 @@ public final class AppState {
             } else {
                 showToast("\(group) → \(node)")
             }
+            recordRecentProxy(node)
             scheduleSilentExitIPRefresh()
         } catch {
             errorBanner = error.localizedDescription

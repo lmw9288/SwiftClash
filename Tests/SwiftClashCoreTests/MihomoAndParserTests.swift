@@ -245,6 +245,11 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertEqual(ProxyRegionClassifier.classify("剩余流量：158.12 GB"), .other)
         XCTAssertEqual(ProxyRegionClassifier.classify("DIRECT"), .other)
 
+        XCTAssertEqual(ProxyRegionClassifier.displayNameWithFlag("美国洛杉矶-1|联通优化"), "🇺🇸 美国洛杉矶-1|联通优化")
+        XCTAssertEqual(ProxyRegionClassifier.displayNameWithFlag("🇺🇸 US-West-01"), "🇺🇸 US-West-01")
+        XCTAssertEqual(ProxyRegionClassifier.displayNameWithFlag("DIRECT"), "DIRECT")
+        XCTAssertEqual(ProxyRegionClassifier.displayNameWithFlag("♻️ 自动选择"), "♻️ 自动选择")
+
         let nodes: [String: MihomoProxyNode] = [
             "Gemini": MihomoProxyNode(name: "Gemini", type: "Selector", now: "Antigravity", all: ["Antigravity"]),
             "Antigravity": MihomoProxyNode(name: "Antigravity", type: "Selector", now: "2x专线-新加坡-3", all: ["2x专线-新加坡-3"]),
@@ -321,6 +326,7 @@ final class MihomoAndParserTests: XCTestCase {
         let state = try JSONDecoder().decode(AppPersistedState.self, from: Data(legacy.utf8))
         XCTAssertTrue(state.customProxyGroups.isEmpty)
         XCTAssertTrue(state.settings.favoriteProxies.isEmpty)
+        XCTAssertTrue(state.settings.recentProxies.isEmpty)
         XCTAssertEqual(state.settings.profileAutoUpdateHours, 0)
         XCTAssertFalse(state.settings.silentLaunch)
         XCTAssertFalse(state.settings.showInDock)

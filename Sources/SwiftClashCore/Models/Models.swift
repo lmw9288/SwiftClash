@@ -266,6 +266,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var autoRefreshOnWake: Bool
     public var closeConnectionsOnProxySwitch: Bool
     public var favoriteProxies: [String]
+    public var recentProxies: [String]
     public var profileAutoUpdateHours: Int
     public var silentLaunch: Bool
     public var showInDock: Bool
@@ -305,6 +306,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoRefreshOnWake: Bool = true,
         closeConnectionsOnProxySwitch: Bool = true,
         favoriteProxies: [String] = [],
+        recentProxies: [String] = [],
         profileAutoUpdateHours: Int = 0,
         silentLaunch: Bool = false,
         showInDock: Bool = false,
@@ -331,6 +333,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoRefreshOnWake = autoRefreshOnWake
         self.closeConnectionsOnProxySwitch = closeConnectionsOnProxySwitch
         self.favoriteProxies = favoriteProxies
+        self.recentProxies = recentProxies
         self.profileAutoUpdateHours = profileAutoUpdateHours
         self.silentLaunch = silentLaunch
         self.showInDock = showInDock
@@ -360,6 +363,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoRefreshOnWake = try c.decodeIfPresent(Bool.self, forKey: .autoRefreshOnWake) ?? true
         self.closeConnectionsOnProxySwitch = try c.decodeIfPresent(Bool.self, forKey: .closeConnectionsOnProxySwitch) ?? true
         self.favoriteProxies = try c.decodeIfPresent([String].self, forKey: .favoriteProxies) ?? []
+        self.recentProxies = try c.decodeIfPresent([String].self, forKey: .recentProxies) ?? []
         self.profileAutoUpdateHours = try c.decodeIfPresent(Int.self, forKey: .profileAutoUpdateHours) ?? 0
         self.silentLaunch = try c.decodeIfPresent(Bool.self, forKey: .silentLaunch) ?? false
         self.showInDock = try c.decodeIfPresent(Bool.self, forKey: .showInDock) ?? false
@@ -645,6 +649,18 @@ public enum ProxyRegionClassifier {
             }
         }
         return .other
+    }
+
+    /// Formats a node name with its region flag when identifiable, avoiding
+    /// generic globe icons on built-in/group names and duplicate flags.
+    public static func displayNameWithFlag(_ name: String) -> String {
+        let region = classify(name)
+        guard region != .other else { return name }
+        if name.contains(region.flag) { return name }
+        if let first = name.unicodeScalars.first, (0x1F1E6...0x1F1FF).contains(first.value) {
+            return name
+        }
+        return "\(region.flag) \(name)"
     }
 }
 
