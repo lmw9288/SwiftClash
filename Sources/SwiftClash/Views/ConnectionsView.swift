@@ -111,15 +111,8 @@ struct ConnectionsView: View {
                         Text(mode.title).tag(mode)
                     }
                 }
-                .frame(width: 96)
-
-                Text("活跃: \(filteredConnections.count)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Text("↑\(ByteFormatter.formatBytes(state.totalUpload)) ↓\(ByteFormatter.formatBytes(state.totalDownload))")
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                .labelsHidden()
+                .frame(width: 82)
 
                 Spacer()
 
@@ -210,6 +203,28 @@ struct ConnectionsView: View {
                     .width(44)
                 }
             }
+
+            Divider()
+            HStack(spacing: 12) {
+                Text("活跃连接: \(filteredConnections.count)")
+                Text("总上传: \(ByteFormatter.formatBytes(state.totalUpload))")
+                Text("总下载: \(ByteFormatter.formatBytes(state.totalDownload))")
+                if state.isConnectionsPaused {
+                    Text("已暂停刷新")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.orange.opacity(0.14)))
+                }
+                Spacer()
+                Text("右键任意行可按域名或进程快速加规则")
+                    .foregroundStyle(.tertiary)
+            }
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
         }
     }
 

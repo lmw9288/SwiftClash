@@ -16,7 +16,7 @@ struct PopoverView: View {
             Divider()
 
             ScrollView {
-                VStack(spacing: 12) {
+                VStack(spacing: 10) {
                     if let error = state.errorBanner {
                         errorBannerView(error)
                     } else if state.coreStatus.isRunning && !state.settings.systemProxyEnabled && !state.settings.tunEnabled {
@@ -25,8 +25,7 @@ struct PopoverView: View {
 
                     modePickerSection
                     quickToggleCards
-                    exitIPCard
-                    activeProfileCard
+                    compactStatusStrip
                     popoverSearchBar
                     proxyGroupsSection
                 }
@@ -47,7 +46,7 @@ struct PopoverView: View {
             Divider()
             footerSection
         }
-        .frame(width: 380, height: 560)
+        .frame(width: 400, height: 600)
         .onAppear {
             if expandedGroups.isEmpty, let first = state.orderedGroupNames.first {
                 expandedGroups.insert(first)
@@ -218,7 +217,8 @@ struct PopoverView: View {
 
                 Spacer(minLength: 0)
             }
-            .padding(10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
             .background(
                 RoundedRectangle(cornerRadius: 10)
                     .fill(isOn ? accent.opacity(0.15) : Color.secondary.opacity(0.08))
@@ -231,13 +231,51 @@ struct PopoverView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Exit IP Card & Search
+    // MARK: - Compact Subscription & Exit IP Strip
 
-    private var exitIPCard: some View {
+    private var compactStatusStrip: some View {
         HStack(spacing: 8) {
-            Image(systemName: "location.circle.fill")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if state.profiles.isEmpty {
+                Button("添加订阅...") { openDashboard(.profiles) }
+                    .font(.caption)
+                    .buttonStyle(.link)
+            } else {
+                Menu {
+                    ForEach(state.profiles) { profile in
+                        Button {
+                            Task { await state.switchProfile(profile) }
+                        } label: {
+                            if profile.id == state.activeProfile?.id {
+                                Label(profile.name, systemImage: "checkmark")
+                            } else {
+                                Text(profile.name)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("管理订阅...") {
+                        openDashboard(.profiles)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc.text.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(state.activeProfile?.name ?? "订阅")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                        if let info = state.activeProfile?.subscriptionInfo, info.total > 0 {
+                            let pct = Int((1.0 - info.usageRatio) * 100)
+                            Text("余\(pct)%")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(pct < 15 ? .red : .secondary)
+                        }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+            }
+
+            Spacer(minLength: 4)
 
             if let info = state.exitIP {
                 Button {
@@ -245,38 +283,36 @@ struct PopoverView: View {
                     NSPasteboard.general.setString(info.ip, forType: .string)
                     state.showToast("已复制出口 IP: \(info.ip)")
                 } label: {
-                    Text(info.displaySummary)
-                        .font(.system(size: 11, design: .monospaced))
+                    Text("\(info.flagEmoji) \(info.ip)")
+                        .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                 }
                 .buttonStyle(.plain)
-                .help("点击复制出口 IP")
-            } else {
-                Text("当前出口 IP 未查询")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .help("点击复制出口 IP（\(info.location)）")
             }
-
-            Spacer(minLength: 4)
 
             Button {
                 Task { await state.checkExitIP() }
             } label: {
                 if state.isCheckingExitIP {
                     ProgressView().controlSize(.mini)
-                } else {
-                    Text(state.exitIP == nil ? "查询" : "刷新")
+                } else if state.exitIP == nil {
+                    Text("查 IP")
                         .font(.caption2)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10))
                 }
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)
             .disabled(state.isCheckingExitIP || !state.coreStatus.isRunning)
+            .help("查询当前代理出口 IP")
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Color.secondary.opacity(0.08)))
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
     }
 
     private var popoverSearchBar: some View {
@@ -418,7 +454,10 @@ struct PopoverView: View {
                     .padding(.vertical, 24)
             } else {
                 let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let visibleGroups = state.orderedGroupNames.filter { groupName in
+                let baseGroups = state.orderedGroupNames.filter { name in
+                    !(name == "GLOBAL" && state.settings.mode != .global)
+                }
+                let visibleGroups = baseGroups.filter { groupName in
                     guard !query.isEmpty else { return true }
                     if groupName.lowercased().contains(query) { return true }
                     return (state.proxyNodes[groupName]?.all ?? []).contains { $0.lowercased().contains(query) }
