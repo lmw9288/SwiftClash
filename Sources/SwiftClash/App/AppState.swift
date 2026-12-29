@@ -77,6 +77,7 @@ public final class AppState {
 
     private var streamTasks: [Task<Void, Never>] = []
     private var proxyGuardTask: Task<Void, Never>?
+    private var portBindRetryTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
     private var pendingCrashProxyCleanup = false
     private var lastConnectionsUpdate = Date.distantPast
@@ -200,6 +201,8 @@ public final class AppState {
 
     public func startCore() async {
         guard !isBusyCore else { return }
+        portBindRetryTask?.cancel()
+        portBindRetryTask = nil
         isBusyCore = true
         defer { isBusyCore = false }
 
@@ -327,19 +330,79 @@ public final class AppState {
             }
 
             if !listening {
-                let detail = await processManager.lastStartupError
-                let portErr: String
-                if let detail, !detail.isEmpty {
-                    portErr = "SwiftClash 的 Mihomo 未能监听端口 \(settings.mixedPort): \(detail)"
+                if MihomoProcessManager.isLocalPortAvailable(targetPort) {
+                    let waitMsg = "端口 \(targetPort) 正等待系统释放旧代理的 TIME_WAIT 连接（最多约 30 秒），释放后将自动绑定并开启系统代理..."
+                    errorBanner = waitMsg
+                    appendLocalLog(level: "warning", message: waitMsg)
+                    portBindRetryTask?.cancel()
+                    portBindRetryTask = Task { [weak self] in
+                        for _ in 0..<35 {
+                            try? await Task.sleep(for: .milliseconds(850))
+                            guard !Task.isCancelled, let self, !self.isShuttingDown,
+                                  self.settings.mixedPort == targetPort,
+                                  self.client != nil else {
+                                return
+                            }
+                            try? await apiClient.patchMixedPort(targetPort)
+                            try? await Task.sleep(for: .milliseconds(150))
+                            guard !Task.isCancelled, !self.isShuttingDown,
+                                  self.settings.mixedPort == targetPort else {
+                                return
+                            }
+                            if await self.processManager.isListening(on: targetPort) {
+                                self.errorBanner = nil
+                                self.coreStatus = .running(proxyPort: targetPort, controllerPort: port)
+                                self.appendLocalLog(level: "info", message: "端口 \(targetPort) 已释放并成功绑定")
+                                if self.settings.systemProxyEnabled {
+                                    do {
+                                        try await self.systemProxyManager.enable(
+                                            port: targetPort,
+                                            bypassDomains: self.settings.bypassDomains
+                                        )
+                                        self.liveSystemProxyStatus = await self.systemProxyManager.currentStatus()
+                                        self.persistState(proxyOwnedByUs: true)
+                                        self.showToast("端口 \(targetPort) 已绑定并开启系统代理")
+                                    } catch {
+                                        self.settings.systemProxyEnabled = false
+                                        self.persistState(proxyOwnedByUs: false)
+                                        self.errorBanner = error.localizedDescription
+                                    }
+                                } else {
+                                    self.showToast("端口 \(targetPort) 已成功绑定")
+                                }
+                                self.onStatusBarNeedsUpdate?()
+                                self.portBindRetryTask = nil
+                                return
+                            }
+                        }
+
+                        guard !Task.isCancelled, let self, !self.isShuttingDown else { return }
+                        let detail = await self.processManager.lastStartupError
+                        let portErr: String
+                        if let detail, !detail.isEmpty {
+                            portErr = "SwiftClash 的 Mihomo 未能监听端口 \(targetPort): \(detail)"
+                        } else {
+                            portErr = "SwiftClash 的 Mihomo 未能监听代理端口 \(targetPort)，请查看 \(self.storage.mihomoLogURL.path)"
+                        }
+                        self.errorBanner = portErr
+                        self.appendLocalLog(level: "error", message: portErr)
+                        self.portBindRetryTask = nil
+                    }
                 } else {
-                    portErr = "SwiftClash 的 Mihomo 未能监听代理端口 \(settings.mixedPort)，请查看 \(storage.mihomoLogURL.path)"
+                    let detail = await processManager.lastStartupError
+                    let portErr: String
+                    if let detail, !detail.isEmpty {
+                        portErr = "SwiftClash 的 Mihomo 未能监听端口 \(targetPort): \(detail)"
+                    } else {
+                        portErr = "SwiftClash 的 Mihomo 未能监听代理端口 \(targetPort)，请查看 \(storage.mihomoLogURL.path)"
+                    }
+                    errorBanner = portErr
+                    appendLocalLog(level: "error", message: portErr)
                 }
-                errorBanner = portErr
-                appendLocalLog(level: "error", message: portErr)
             } else if settings.systemProxyEnabled {
                 do {
                     try await systemProxyManager.enable(
-                        port: settings.mixedPort,
+                        port: targetPort,
                         bypassDomains: settings.bypassDomains
                     )
                     liveSystemProxyStatus = await systemProxyManager.currentStatus()
@@ -364,6 +427,8 @@ public final class AppState {
 
     public func restartCore() async {
         guard !isBusyCore else { return }
+        portBindRetryTask?.cancel()
+        portBindRetryTask = nil
         stopStreams()
         await processManager.stop()
         client = nil
@@ -374,6 +439,8 @@ public final class AppState {
     }
 
     public func stopCore() async {
+        portBindRetryTask?.cancel()
+        portBindRetryTask = nil
         stopStreams()
         await processManager.stop()
         client = nil
@@ -391,6 +458,8 @@ public final class AppState {
     public func shutdownCleanly() {
         guard !isShuttingDown else { return }
         isShuttingDown = true
+        portBindRetryTask?.cancel()
+        portBindRetryTask = nil
         proxyGuardTask?.cancel()
         proxyGuardTask = nil
         stopStreams()
