@@ -27,11 +27,37 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$EXECUTABLE" "$MACOS_DIR/${APP_NAME}"
 chmod 755 "$MACOS_DIR/${APP_NAME}"
 
-if [[ -f "$ROOT_DIR/vendor/mihomo" ]]; then
-    echo "==> Embedding vendor/mihomo..."
-    cp "$ROOT_DIR/vendor/mihomo" "$RESOURCES_DIR/mihomo"
+MIHOMO_SRC=""
+for candidate in \
+    "$ROOT_DIR/vendor/mihomo" \
+    "$HOME/Library/Application Support/SwiftClash/bin/mihomo" \
+    "/opt/homebrew/bin/mihomo" \
+    "/usr/local/bin/mihomo" \
+    "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"; do
+    if [[ -f "$candidate" && -x "$candidate" ]]; then
+        MIHOMO_SRC="$candidate"
+        break
+    fi
+done
+
+if [[ -n "$MIHOMO_SRC" ]]; then
+    echo "==> Embedding mihomo kernel from $MIHOMO_SRC..."
+    cp "$MIHOMO_SRC" "$RESOURCES_DIR/mihomo"
     chmod 755 "$RESOURCES_DIR/mihomo"
+    codesign --force --sign - "$RESOURCES_DIR/mihomo"
+else
+    echo "WARNING: No mihomo binary found to embed." >&2
 fi
+
+for db in Country.mmdb geoip.dat geosite.dat ASN.mmdb; do
+    for src_dir in "$ROOT_DIR/vendor" "/Applications/Clash Verge.app/Contents/Resources/resources"; do
+        if [[ -f "$src_dir/$db" ]]; then
+            echo "==> Embedding $db from $src_dir..."
+            cp "$src_dir/$db" "$RESOURCES_DIR/$db"
+            break
+        fi
+    done
+done
 
 cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
