@@ -163,11 +163,12 @@ struct PopoverView: View {
         HStack(spacing: 10) {
             toggleCard(
                 title: "系统代理",
-                subtitle: "端口 \(state.settings.mixedPort)",
+                subtitle: state.isBusyProxy ? "切换中..." : "端口 \(state.settings.mixedPort)",
                 icon: "network",
                 isOn: state.settings.systemProxyEnabled,
                 accent: .blue
             ) {
+                guard !state.isBusyProxy else { return }
                 Task { await state.toggleSystemProxy() }
             }
 

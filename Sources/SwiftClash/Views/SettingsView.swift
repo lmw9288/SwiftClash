@@ -96,12 +96,19 @@ struct SettingsView: View {
                     TextField("7890", text: $portText)
                         .frame(width: 90)
                         .textFieldStyle(.roundedBorder)
-                    Button("应用") {
+                    Button {
                         if let port = Int(portText) {
                             Task { await state.updateMixedPort(port) }
                         }
+                    } label: {
+                        if state.isBusyCore {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Text("应用")
+                        }
                     }
                     .controlSize(.small)
+                    .disabled(state.isBusyCore || state.isBusyProxy)
 
                     Button {
                         Task { await state.testProxyConnectivity() }

@@ -128,12 +128,17 @@ struct MainWindowView: View {
                 Button {
                     Task { await state.toggleSystemProxy() }
                 } label: {
-                    Label(
-                        state.settings.systemProxyEnabled ? "系统代理开" : "系统代理关",
-                        systemImage: state.settings.systemProxyEnabled ? "network" : "network.slash"
-                    )
+                    if state.isBusyProxy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label(
+                            state.settings.systemProxyEnabled ? "系统代理开" : "系统代理关",
+                            systemImage: state.settings.systemProxyEnabled ? "network" : "network.slash"
+                        )
+                    }
                 }
                 .tint(state.settings.systemProxyEnabled ? .blue : .secondary)
+                .disabled(state.isBusyProxy)
 
                 Button {
                     Task { await state.testProxyConnectivity() }

@@ -58,6 +58,8 @@ public final class AppState {
     public var isRefreshingProfile: Bool = false
     public var isDownloadingCore: Bool = false
     public var isTestingConnectivity: Bool = false
+    public var isBusyCore: Bool = false
+    public var isBusyProxy: Bool = false
     public var liveSystemProxyStatus = ScutilProxyStatus(httpEnabled: false, httpPort: nil, httpsEnabled: false, httpsPort: nil)
     public var isLogsPaused: Bool = false
     public var launchAtLogin: Bool = false
@@ -76,6 +78,8 @@ public final class AppState {
     private var streamTasks: [Task<Void, Never>] = []
     private var proxyGuardTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
+    private var pendingCrashProxyCleanup = false
+    private var lastConnectionsUpdate = Date.distantPast
     private var isShuttingDown = false
     private let maxLogCount = 1000
 
@@ -106,11 +110,10 @@ public final class AppState {
         self.rawOverrideYAML = state.rawOverrideYAML
         self.settings = state.settings
 
-        // Crash recovery: if a previous run died while owning system proxy, clear it first.
+        // Defer crash-recovery proxy cleanup to async `bootstrap()` so init never blocks the Main Thread.
         if state.systemProxyWasActiveByUs {
-            SystemProxyManager.disableSync()
+            self.pendingCrashProxyCleanup = true
             self.settings.systemProxyEnabled = false
-            persistState(proxyOwnedByUs: false)
         }
 
         self.binaryPath = storage.locateMihomoBinary(customPath: settings.customMihomoPath)?.path
@@ -131,6 +134,12 @@ public final class AppState {
     // MARK: - Lifecycle
 
     public func bootstrap() async {
+        if pendingCrashProxyCleanup {
+            pendingCrashProxyCleanup = false
+            await systemProxyManager.disable()
+            persistState(proxyOwnedByUs: false)
+        }
+
         await processManager.cleanupStaleProcess()
         tunHelperStatus = await tunHelperManager.status()
         refreshBinaryLocation()
@@ -140,26 +149,32 @@ public final class AppState {
         networkMonitor.start(
             onPathChange: { [weak self] satisfied in
                 Task { @MainActor in
-                    guard let self, satisfied, self.coreStatus.isRunning else { return }
+                    guard let self, satisfied, self.coreStatus.isRunning, !self.isBusyProxy, !self.isBusyCore else { return }
                     self.appendLocalLog(level: "info", message: "检测到网络切换，正在同步状态...")
                     if self.settings.systemProxyEnabled {
-                        try? await self.systemProxyManager.enable(
-                            port: self.settings.mixedPort,
-                            bypassDomains: self.settings.bypassDomains
-                        )
+                        let status = await self.systemProxyManager.currentStatus()
+                        if !status.matches(port: self.settings.mixedPort) {
+                            try? await self.systemProxyManager.enable(
+                                port: self.settings.mixedPort,
+                                bypassDomains: self.settings.bypassDomains
+                            )
+                        }
                     }
                     await self.refreshProxiesAndRules()
                 }
             },
             onWake: { [weak self] in
                 Task { @MainActor in
-                    guard let self, self.settings.autoRefreshOnWake, self.coreStatus.isRunning else { return }
+                    guard let self, self.settings.autoRefreshOnWake, self.coreStatus.isRunning, !self.isBusyProxy, !self.isBusyCore else { return }
                     self.appendLocalLog(level: "info", message: "系统已从休眠唤醒，正在恢复连接...")
                     if self.settings.systemProxyEnabled {
-                        try? await self.systemProxyManager.enable(
-                            port: self.settings.mixedPort,
-                            bypassDomains: self.settings.bypassDomains
-                        )
+                        let status = await self.systemProxyManager.currentStatus()
+                        if !status.matches(port: self.settings.mixedPort) {
+                            try? await self.systemProxyManager.enable(
+                                port: self.settings.mixedPort,
+                                bypassDomains: self.settings.bypassDomains
+                            )
+                        }
                     }
                     await self.refreshProxiesAndRules()
                 }
@@ -183,6 +198,10 @@ public final class AppState {
     }
 
     public func startCore() async {
+        guard !isBusyCore else { return }
+        isBusyCore = true
+        defer { isBusyCore = false }
+
         storage.seedGeoDatabasesIfMissing()
         guard let binaryURL = storage.locateMihomoBinary(customPath: settings.customMihomoPath) else {
             coreStatus = .missingBinary
@@ -196,15 +215,26 @@ public final class AppState {
         onStatusBarNeedsUpdate?()
 
         do {
-            let oldPort = settings.mixedPort
-            if !MihomoProcessManager.isLocalPortAvailable(oldPort) {
-                let newPort = MihomoProcessManager.resolveAvailableProxyPort(preferred: oldPort)
-                settings.mixedPort = newPort
-                persistState()
-                let msg = "端口 \(oldPort) 正被其他程序（如 Clash Verge）占用，已自动改用端口 \(newPort)"
+            // Check if the configured port is actively occupied (brief wait in case a previous proxy is exiting).
+            // Never silently mutate `settings.mixedPort` so tools configured for a fixed port (e.g. 7890) don't break.
+            let targetPort = settings.mixedPort
+            var portFree = MihomoProcessManager.isLocalPortAvailable(targetPort)
+            if !portFree {
+                for _ in 0..<3 {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    if MihomoProcessManager.isLocalPortAvailable(targetPort) {
+                        portFree = true
+                        break
+                    }
+                }
+            }
+            if !portFree {
+                let msg = "端口 \(targetPort) 正被其他程序（如 Clash Verge）占用，请先退出 Clash Verge 或在设置中更换端口"
+                coreStatus = .error("端口 \(targetPort) 被占用")
                 errorBanner = msg
-                appendLocalLog(level: "warning", message: msg)
-                showToast(msg)
+                appendLocalLog(level: "error", message: msg)
+                onStatusBarNeedsUpdate?()
+                return
             }
 
             let port = try MihomoProcessManager.findFreeLocalPort()
@@ -291,6 +321,7 @@ public final class AppState {
                         port: settings.mixedPort,
                         bypassDomains: settings.bypassDomains
                     )
+                    liveSystemProxyStatus = await systemProxyManager.currentStatus()
                     persistState(proxyOwnedByUs: true)
                 } catch {
                     settings.systemProxyEnabled = false
@@ -311,6 +342,7 @@ public final class AppState {
     }
 
     public func restartCore() async {
+        guard !isBusyCore else { return }
         stopStreams()
         await processManager.stop()
         client = nil
@@ -402,6 +434,7 @@ public final class AppState {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled, let self, !self.isShuttingDown else { break }
+                guard !self.isBusyProxy, !self.isBusyCore else { continue }
 
                 let status = await self.systemProxyManager.currentStatus()
                 self.liveSystemProxyStatus = status
@@ -412,9 +445,9 @@ public final class AppState {
                     continue
                 }
 
-                if !status.httpEnabled || status.httpPort != self.settings.mixedPort {
+                if !status.matches(port: self.settings.mixedPort) {
                     let listening = await self.processManager.isListening(on: self.settings.mixedPort)
-                    if listening {
+                    if listening && !self.isBusyProxy && !self.isBusyCore {
                         do {
                             try await self.systemProxyManager.enable(
                                 port: self.settings.mixedPort,
@@ -503,6 +536,7 @@ public final class AppState {
     }
 
     public func updateMixedPort(_ newPort: Int) async {
+        guard !isBusyCore, !isBusyProxy else { return }
         guard (1024...65535).contains(newPort) else {
             errorBanner = "端口号必须在 1024~65535 之间"
             return
@@ -527,10 +561,13 @@ public final class AppState {
 
         if await processManager.isListening(on: newPort) {
             if settings.systemProxyEnabled {
+                isBusyProxy = true
+                defer { isBusyProxy = false }
                 try? await systemProxyManager.enable(
                     port: newPort,
                     bypassDomains: settings.bypassDomains
                 )
+                liveSystemProxyStatus = await systemProxyManager.currentStatus()
             }
             showToast("已切换并监听端口 \(newPort)")
         }
@@ -553,6 +590,10 @@ public final class AppState {
     }
 
     public func toggleSystemProxy() async {
+        guard !isBusyProxy else { return }
+        isBusyProxy = true
+        defer { isBusyProxy = false }
+
         let target = !settings.systemProxyEnabled
         if target {
             if !coreStatus.isRunning {
@@ -576,7 +617,7 @@ public final class AppState {
                 )
                 let status = await systemProxyManager.currentStatus()
                 liveSystemProxyStatus = status
-                if !status.httpEnabled || status.httpPort != settings.mixedPort {
+                if !status.matches(port: settings.mixedPort) {
                     errorBanner = "系统代理已调用，但 scutil 显示当前为 \(status.httpEnabled ? "端口 \(status.httpPort ?? -1)" : "未启用")，请检查权限或冲突程序"
                 } else {
                     errorBanner = nil
@@ -592,6 +633,7 @@ public final class AppState {
         } else {
             settings.systemProxyEnabled = false
             await systemProxyManager.disable()
+            liveSystemProxyStatus = await systemProxyManager.currentStatus()
             persistState(proxyOwnedByUs: false)
             showToast("系统代理已关闭")
         }
@@ -1028,15 +1070,23 @@ public final class AppState {
             let stream = await client.connectionsStream()
             for await snap in stream {
                 if Task.isCancelled { break }
-                self?.connections = snap.connections ?? []
-                self?.totalUpload = snap.uploadTotal ?? 0
-                self?.totalDownload = snap.downloadTotal ?? 0
-                self?.coreMemory = snap.memory ?? 0
+                guard let self else { break }
+                self.totalUpload = snap.uploadTotal ?? 0
+                self.totalDownload = snap.downloadTotal ?? 0
+                self.coreMemory = snap.memory ?? 0
+
+                // Throttle heavy connection-array updates when Connections tab isn't visible.
+                let now = Date()
+                if self.selectedTab == .connections || now.timeIntervalSince(self.lastConnectionsUpdate) >= 2.0 {
+                    self.connections = snap.connections ?? []
+                    self.lastConnectionsUpdate = now
+                }
             }
         }
 
+        let logLevel = settings.logLevel == .silent ? .error : settings.logLevel
         let logsTask = Task { [weak self] in
-            let stream = await client.logsStream(level: .debug)
+            let stream = await client.logsStream(level: logLevel)
             for await entry in stream {
                 if Task.isCancelled { break }
                 guard let self, !self.isLogsPaused else { continue }
