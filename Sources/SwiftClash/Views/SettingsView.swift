@@ -13,6 +13,7 @@ struct SettingsView: View {
             networkSection
             tunSection
             generalSection
+            shortcutsSection
         }
         .formStyle(.grouped)
         .onAppear {
@@ -319,6 +320,16 @@ struct SettingsView: View {
                 set: { state.setShowSpeedInMenuBar($0) }
             ))
 
+            Toggle("节点无响应时自动故障切换（优先同地区）", isOn: Binding(
+                get: { state.settings.autoFailoverEnabled },
+                set: { state.setAutoFailoverEnabled($0) }
+            ))
+
+            Toggle("启用全局快捷键（⌃⌥P 代理 / ⌃⌥M 模式 / ⌃⌥S 窗口）", isOn: Binding(
+                get: { state.settings.globalHotkeysEnabled },
+                set: { state.setGlobalHotkeysEnabled($0) }
+            ))
+
             Toggle("休眠唤醒后自动刷新代理状态", isOn: Binding(
                 get: { state.settings.autoRefreshOnWake },
                 set: { newVal in
@@ -348,6 +359,29 @@ struct SettingsView: View {
                     state.relaunchApp()
                 }
             }
+        }
+    }
+
+    private var shortcutsSection: some View {
+        Section("快捷键一览") {
+            shortcutRow("⌃⌥P", desc: "全局开关系统代理")
+            shortcutRow("⌃⌥M", desc: "全局循环切换模式（规则 / 全局 / 直连）")
+            shortcutRow("⌃⌥S", desc: "全局唤起或隐藏主窗口")
+            shortcutRow("⌥ + 左键顶栏图标", desc: "直接切换系统代理（不打开弹窗）")
+            shortcutRow("⌘1 ~ ⌘6", desc: "切换侧边栏页面")
+            shortcutRow("⌘F", desc: "聚焦当前页面搜索框")
+            shortcutRow("⌘⇧P / ⌘⇧T / ⌘⇧I", desc: "切换系统代理 / 全部测速 / 查询出口 IP")
+        }
+    }
+
+    private func shortcutRow(_ keys: String, desc: String) -> some View {
+        LabeledContent(desc) {
+            Text(keys)
+                .font(.system(.caption, design: .monospaced).weight(.medium))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 5).fill(SCTheme.subtleSurface))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(SCTheme.hairline, lineWidth: 0.6))
         }
     }
 

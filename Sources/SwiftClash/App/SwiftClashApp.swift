@@ -19,6 +19,7 @@ struct SwiftClashMain {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
     private let appState = AppState()
+    private let hotkeyManager = GlobalHotkeyManager()
     private var statusItem: NSStatusItem!
     private var popover = NSPopover()
     private var mainWindow: NSWindow?
@@ -44,6 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         appState.onActivationPolicyNeedsUpdate = { [weak self] in
             self?.syncActivationPolicy()
         }
+        appState.onGlobalHotkeysNeedsUpdate = { [weak self] in
+            self?.syncGlobalHotkeys()
+        }
+        syncGlobalHotkeys()
 
         if !appState.settings.silentLaunch {
             openMainWindow(tab: .proxies)
@@ -62,12 +67,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         NSApp.setActivationPolicy(shouldBeRegular ? .regular : .accessory)
     }
 
+    private func syncGlobalHotkeys() {
+        if appState.settings.globalHotkeysEnabled {
+            hotkeyManager.register(
+                onToggleSystemProxy: { [weak self] in
+                    guard let self else { return }
+                    Task { await self.appState.toggleSystemProxy() }
+                },
+                onCycleMode: { [weak self] in
+                    guard let self else { return }
+                    Task { await self.appState.cycleMode() }
+                },
+                onToggleWindow: { [weak self] in
+                    self?.toggleMainWindowFromHotkey()
+                }
+            )
+        } else {
+            hotkeyManager.unregisterAll()
+        }
+    }
+
+    private func toggleMainWindowFromHotkey() {
+        if let window = mainWindow, window.isVisible, NSApp.isActive, window.isKeyWindow {
+            window.orderOut(nil)
+            syncActivationPolicy()
+        } else {
+            openMainWindow(tab: nil)
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         openMainWindow(tab: nil)
         return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        hotkeyManager.unregisterAll()
         appState.shutdownCleanly()
     }
 
@@ -250,6 +285,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             button.imagePosition = .imageOnly
             statusItem.length = NSStatusItem.squareLength
         }
+
+        let activeNode = primarySelectableGroupName()
+            .flatMap { appState.proxyNodes[$0]?.now } ?? "-"
+        let proxyState = appState.settings.systemProxyEnabled ? "系统代理已开" : "系统代理已关"
+        let tunState = appState.settings.tunEnabled ? " · TUN 已开" : ""
+        button.toolTip = "SwiftClash · \(appState.settings.mode.displayName)模式 · \(activeNode)\n端口 \(appState.settings.mixedPort) · \(proxyState)\(tunState)\n⌥+左键切换系统代理 · 右键快捷菜单"
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
@@ -259,6 +300,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         }
         if event.type == .rightMouseUp {
             showQuickContextMenu(sender)
+        } else if event.type == .leftMouseUp && event.modifierFlags.contains(.option) {
+            Task { await appState.toggleSystemProxy() }
         } else {
             togglePopover(sender)
         }
@@ -489,6 +532,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         let hosting = NSHostingController(rootView: rootView)
         let window = NSWindow(contentViewController: hosting)
         window.title = "SwiftClash"
+        window.titleVisibility = .hidden
+        window.toolbarStyle = .unified
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.setContentSize(NSSize(width: 980, height: 640))
         window.minSize = NSSize(width: 780, height: 500)

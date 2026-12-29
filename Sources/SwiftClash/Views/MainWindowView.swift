@@ -164,7 +164,38 @@ struct MainWindowView: View {
                 .disabled(state.isBusyProxy)
                 .help("开启或关闭 macOS 系统代理 (⌘⇧P)")
 
+                Button {
+                    Task { await state.toggleTun() }
+                } label: {
+                    HStack(spacing: 4) {
+                        if state.isManagingHelper {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Circle()
+                                .fill(state.settings.tunEnabled ? Color.white : Color.purple.opacity(0.7))
+                                .frame(width: 6, height: 6)
+                        }
+                        Text("TUN")
+                            .font(.callout.weight(.medium))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule().fill(state.settings.tunEnabled ? Color.purple : Color.secondary.opacity(0.16))
+                    )
+                    .foregroundStyle(state.settings.tunEnabled ? Color.white : Color.primary)
+                }
+                .buttonStyle(.plain)
+                .disabled(state.isManagingHelper)
+                .help("开启或关闭 TUN 全局流量接管")
+
                 Menu {
+                    Button {
+                        Task { await state.runNetworkDiagnostics() }
+                    } label: {
+                        Label("一键网络诊断", systemImage: "stethoscope")
+                    }
+                    Divider()
                     Button {
                         Task { await state.testProxyConnectivity() }
                     } label: {
@@ -198,6 +229,9 @@ struct MainWindowView: View {
                 .help("连通测试、出口 IP、终端代理与重启")
             }
         }
+        .sheet(isPresented: $state.showDiagnosticsSheet) {
+            NetworkDiagnosticsSheet(state: state)
+        }
     }
 
     private var sidebarBrandHeader: some View {
@@ -226,6 +260,32 @@ struct MainWindowView: View {
         VStack(alignment: .leading, spacing: 7) {
             Divider()
             if state.coreStatus.isRunning {
+                if let primaryGroup = state.orderedGroupNames.first(where: { $0 != "GLOBAL" && (state.proxyNodes[$0]?.isSelectable ?? false) }),
+                   let activeName = state.proxyNodes[primaryGroup]?.now {
+                    let leaf = ProxyChainResolver.resolveLeafNode(for: activeName, in: state.proxyNodes)
+                    let displayName = leaf?.name ?? activeName
+                    Button {
+                        state.selectedTab = .proxies
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(ProxyRegionClassifier.displayNameWithFlag(displayName))
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if let leaf, (leaf.latestDelay != nil || leaf.alive == false) {
+                                DelayBadge(delay: leaf.latestDelay, alive: leaf.alive)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(SCTheme.subtleSurface))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(SCTheme.hairline, lineWidth: 0.6))
+                    }
+                    .buttonStyle(.plain)
+                    .help("当前节点：\(displayName)（点击前往节点页）")
+                }
+
                 TrafficSparklineView(samples: state.trafficHistory)
 
                 HStack(spacing: 6) {
@@ -285,5 +345,98 @@ struct MainWindowView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+    }
+}
+
+private struct NetworkDiagnosticsSheet: View {
+    @Bindable var state: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    private var passedCount: Int {
+        state.diagnosticResults.filter(\.passed).count
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "stethoscope")
+                    .font(.title2)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("一键网络诊断")
+                        .font(.headline)
+                    Text(state.isRunningDiagnostics
+                         ? "正在逐项检测内核、系统代理、节点延迟与出口连通..."
+                         : "通过 \(passedCount) / \(state.diagnosticResults.count) 项检测")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if state.isRunningDiagnostics {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            Divider()
+
+            if state.diagnosticResults.isEmpty && state.isRunningDiagnostics {
+                HStack {
+                    Spacer()
+                    ProgressView("检测中...")
+                    Spacer()
+                }
+                .padding(.vertical, 32)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(state.diagnosticResults) { item in
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: item.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                .foregroundStyle(item.passed ? Color.green : Color.red)
+                                .font(.body)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.callout.weight(.medium))
+                                Text(item.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                            Spacer()
+                        }
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill((item.passed ? Color.green : Color.red).opacity(0.08))
+                        )
+                    }
+                }
+            }
+
+            HStack {
+                Button {
+                    let report = state.diagnosticResults.map {
+                        "[\($0.passed ? "PASS" : "FAIL")] \($0.title): \($0.detail)"
+                    }.joined(separator: "\n")
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(report, forType: .string)
+                    state.showToast("已复制诊断报告")
+                } label: {
+                    Label("复制报告", systemImage: "doc.on.doc")
+                }
+                .disabled(state.diagnosticResults.isEmpty)
+
+                Spacer()
+
+                Button("重新诊断") {
+                    Task { await state.runNetworkDiagnostics() }
+                }
+                .disabled(state.isRunningDiagnostics)
+
+                Button("关闭") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(18)
+        .frame(width: 480)
     }
 }
