@@ -308,6 +308,15 @@ struct SettingsView: View {
                 }
             ))
 
+            Picker("订阅定时自动更新", selection: Binding(
+                get: { ProfileAutoUpdateInterval(rawValue: state.settings.profileAutoUpdateHours) ?? .disabled },
+                set: { state.setProfileAutoUpdateHours($0.rawValue) }
+            )) {
+                ForEach(ProfileAutoUpdateInterval.allCases) { item in
+                    Text(item.displayName).tag(item)
+                }
+            }
+
             HStack {
                 Button("在 Finder 中打开数据目录") {
                     state.revealDataDirectoryInFinder()

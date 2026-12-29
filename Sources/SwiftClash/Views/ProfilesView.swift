@@ -30,6 +30,17 @@ struct ProfilesView: View {
 
                 Spacer()
 
+                Picker("自动更新", selection: Binding(
+                    get: { ProfileAutoUpdateInterval(rawValue: state.settings.profileAutoUpdateHours) ?? .disabled },
+                    set: { state.setProfileAutoUpdateHours($0.rawValue) }
+                )) {
+                    ForEach(ProfileAutoUpdateInterval.allCases) { item in
+                        Text(item.displayName).tag(item)
+                    }
+                }
+                .frame(width: 155)
+                .help("定时在后台自动更新所有远程订阅")
+
                 Button {
                     runtimePreviewText = state.compileCurrentConfig()
                     showRuntimePreview = true
@@ -99,12 +110,11 @@ struct ProfilesView: View {
                         Text(profile.name)
                             .font(.headline)
                         if isActive {
-                            Text("使用中")
-                                .font(.caption2.weight(.medium))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(Color.accentColor.opacity(0.16)))
-                                .foregroundStyle(Color.accentColor)
+                            SCBadgePill(text: "使用中", color: .accentColor)
+                        }
+                        if let info = profile.subscriptionInfo, info.total > 0 {
+                            let pct = Int((1.0 - info.usageRatio) * 100)
+                            SCBadgePill(text: "剩余 \(pct)%", color: pct < 15 ? .red : .green)
                         }
                     }
                     Text(profile.url ?? "本地 YAML 文件")
@@ -181,15 +191,16 @@ struct ProfilesView: View {
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
-        .padding(12)
+        .padding(14)
         .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(isActive ? Color.accentColor.opacity(0.08) : Color.secondary.opacity(0.07))
+            RoundedRectangle(cornerRadius: SCTheme.cardRadius)
+                .fill(isActive ? SCTheme.accentTint.opacity(0.65) : SCTheme.cardSurface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(isActive ? Color.accentColor.opacity(0.4) : Color.clear, lineWidth: 1)
+            RoundedRectangle(cornerRadius: SCTheme.cardRadius)
+                .strokeBorder(isActive ? SCTheme.accentHairline : SCTheme.hairline, lineWidth: isActive ? 1.1 : 0.75)
         )
+        .shadow(color: Color.black.opacity(0.05), radius: 4, y: 1)
         .contentShape(Rectangle())
         .onTapGesture {
             if !isActive {

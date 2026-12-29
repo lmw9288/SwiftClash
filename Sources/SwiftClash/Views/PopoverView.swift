@@ -26,6 +26,9 @@ struct PopoverView: View {
                     modePickerSection
                     quickToggleCards
                     compactStatusStrip
+                    if !favoriteEntries.isEmpty {
+                        popoverFavoritesBar
+                    }
                     popoverSearchBar
                     proxyGroupsSection
                 }
@@ -57,14 +60,17 @@ struct PopoverView: View {
     // MARK: - Header
 
     private var headerSection: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 9, height: 9)
+        HStack(spacing: 9) {
+            AppBrandIconView(size: 26)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("SwiftClash")
-                    .font(.headline)
+                HStack(spacing: 5) {
+                    Text("SwiftClash")
+                        .font(.headline)
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 7, height: 7)
+                }
                 Text(state.coreStatus.displayText)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -315,6 +321,51 @@ struct PopoverView: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
     }
 
+    private var primarySelectableGroup: String? {
+        state.orderedGroupNames.first { $0 != "GLOBAL" && (state.proxyNodes[$0]?.isSelectable ?? false) }
+    }
+
+    private var favoriteEntries: [String] {
+        state.settings.favoriteProxies.filter { state.proxyNodes[$0] != nil }
+    }
+
+    private var popoverFavoritesBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Image(systemName: "star.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.yellow)
+                ForEach(favoriteEntries, id: \.self) { name in
+                    let node = state.proxyNodes[name]
+                    let isSelected = primarySelectableGroup.flatMap { state.proxyNodes[$0]?.now } == name
+                    let region = ProxyRegionClassifier.classify(name)
+                    Button {
+                        if let group = primarySelectableGroup {
+                            Task { await state.selectProxy(group: group, node: name) }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(region.flag) \(name)")
+                                .font(.caption2.weight(isSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                            if let delay = node?.latestDelay, delay > 0 {
+                                Text("\(delay)ms")
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : .secondary)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(isSelected ? Color.accentColor : SCTheme.subtleSurface))
+                        .overlay(Capsule().strokeBorder(isSelected ? Color.clear : SCTheme.hairline, lineWidth: 0.6))
+                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
     private var popoverSearchBar: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
@@ -554,9 +605,14 @@ struct PopoverView: View {
                                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                                         .font(.caption)
                                         .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.4))
-                                    Text(childName)
+                                    Text("\(ProxyRegionClassifier.classify(childName).flag) \(childName)")
                                         .font(.caption)
                                         .lineLimit(1)
+                                    if state.isFavoriteProxy(childName) {
+                                        Image(systemName: "star.fill")
+                                            .font(.system(size: 8.5))
+                                            .foregroundStyle(.yellow)
+                                    }
                                     Spacer(minLength: 4)
                                 }
                                 .contentShape(Rectangle())
@@ -592,7 +648,8 @@ struct PopoverView: View {
                 .padding(4)
             }
         }
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.07)))
+        .background(RoundedRectangle(cornerRadius: SCTheme.innerRadius).fill(SCTheme.cardSurface))
+        .overlay(RoundedRectangle(cornerRadius: SCTheme.innerRadius).strokeBorder(SCTheme.hairline, lineWidth: 0.7))
     }
 
     // MARK: - Footer

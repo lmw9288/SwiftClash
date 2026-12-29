@@ -43,23 +43,24 @@ struct MainWindowView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(DashboardTab.allCases, selection: $state.selectedTab) { tab in
-                HStack {
-                    Label(tab.title, systemImage: tab.icon)
-                    Spacer()
-                    if tab == .connections && !state.connections.isEmpty {
-                        Text("\(state.connections.count)")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(Color.secondary.opacity(0.16)))
+            VStack(spacing: 0) {
+                sidebarBrandHeader
+                Divider().padding(.horizontal, 12)
+                List(DashboardTab.allCases, selection: $state.selectedTab) { tab in
+                    HStack {
+                        Label(tab.title, systemImage: tab.icon)
+                        Spacer()
+                        if tab == .connections && !state.connections.isEmpty {
+                            SCBadgePill(text: "\(state.connections.count)")
+                        } else if tab == .rules && !state.customRules.isEmpty {
+                            SCBadgePill(text: "\(state.customRules.count)", color: .accentColor)
+                        }
                     }
+                    .tag(tab)
                 }
-                .tag(tab)
+                .listStyle(.sidebar)
             }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 160, ideal: 185, max: 220)
+            .navigationSplitViewColumnWidth(min: 175, ideal: 200, max: 235)
             .safeAreaInset(edge: .bottom) {
                 sidebarStatusFooter
             }
@@ -196,29 +197,46 @@ struct MainWindowView: View {
         }
     }
 
-    private var sidebarStatusFooter: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Divider()
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(state.coreStatus.isRunning ? Color.green : Color.gray)
-                    .frame(width: 7, height: 7)
-                Text(state.coreStatus.displayText)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+    private var sidebarBrandHeader: some View {
+        HStack(spacing: 9) {
+            AppBrandIconView(size: 28)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("SwiftClash")
+                    .font(.system(size: 13.5, weight: .semibold))
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(state.coreStatus.isRunning ? Color.green : Color.gray)
+                        .frame(width: 6, height: 6)
+                    Text(state.usingPrivilegedCore ? "特权 · \(state.settings.mixedPort)" : "端口 · \(state.settings.mixedPort)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
             }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
+    }
+
+    private var sidebarStatusFooter: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Divider()
             if state.coreStatus.isRunning {
-                HStack {
-                    Text("↑ \(ByteFormatter.formatCompactRate(state.traffic.up))")
-                    Text("↓ \(ByteFormatter.formatCompactRate(state.traffic.down))")
+                TrafficSparklineView(samples: state.trafficHistory)
+
+                HStack(spacing: 6) {
+                    Text("↑\(ByteFormatter.formatCompactRate(state.traffic.up))")
+                        .foregroundStyle(SCTheme.uploadColor)
+                    Text("↓\(ByteFormatter.formatCompactRate(state.traffic.down))")
+                        .foregroundStyle(SCTheme.downloadColor)
                     Spacer()
                     if state.coreMemory > 0 {
                         Text(ByteFormatter.formatBytes(state.coreMemory))
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.secondary)
 
                 HStack(spacing: 5) {
                     if let ip = state.exitIP {
@@ -245,6 +263,20 @@ struct MainWindowView: View {
                     .buttonStyle(.borderless)
                     .disabled(state.isCheckingExitIP)
                     .help("查询当前代理出口 IP (⌘⇧I)")
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7).fill(SCTheme.subtleSurface))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(SCTheme.hairline, lineWidth: 0.6))
+            } else {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color.gray)
+                        .frame(width: 7, height: 7)
+                    Text(state.coreStatus.displayText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
         }
