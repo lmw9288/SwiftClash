@@ -1,0 +1,835 @@
+import AppKit
+import Foundation
+import Observation
+import ServiceManagement
+import SwiftClashCore
+
+public enum CoreStatus: Equatable, Sendable {
+    case stopped
+    case starting
+    case running(port: Int)
+    case missingBinary
+    case error(String)
+
+    public var isRunning: Bool {
+        if case .running = self { return true }
+        return false
+    }
+
+    public var displayText: String {
+        switch self {
+        case .stopped: return "已停止"
+        case .starting: return "启动中..."
+        case .running(let port): return "运行中 (:\(port))"
+        case .missingBinary: return "缺少 mihomo 内核"
+        case .error(let msg): return "错误: \(msg)"
+        }
+    }
+}
+
+@MainActor
+@Observable
+public final class AppState {
+    // MARK: - Persisted State
+    public var profiles: [Profile] = []
+    public var activeProfileId: UUID?
+    public var customRules: [CustomRule] = []
+    public var rawOverrideYAML: String = ""
+    public var settings: AppSettings = AppSettings()
+
+    // MARK: - Runtime State
+    public var coreStatus: CoreStatus = .stopped
+    public var coreVersion: String = ""
+    public var binaryPath: String?
+    public var tunHelperStatus: TunHelperStatus = .notInstalled
+
+    public var traffic: MihomoTraffic = MihomoTraffic()
+    public var proxyNodes: [String: MihomoProxyNode] = [:]
+    public var orderedGroupNames: [String] = []
+    public var activeRules: [MihomoRuleItem] = []
+    public var connections: [MihomoConnection] = []
+    public var totalUpload: Int64 = 0
+    public var totalDownload: Int64 = 0
+    public var coreMemory: Int64 = 0
+    public var logs: [MihomoLogEntry] = []
+
+    public var isTestingGroup: Set<String> = []
+    public var isRefreshingProfile: Bool = false
+    public var isDownloadingCore: Bool = false
+    public var isLogsPaused: Bool = false
+    public var launchAtLogin: Bool = false
+
+    public var errorBanner: String?
+    public var toastMessage: String?
+
+    // MARK: - Dependencies
+    public let storage = AppStorage()
+    private let processManager: MihomoProcessManager
+    private let systemProxyManager = SystemProxyManager()
+    private let tunHelperManager = TunHelperManager()
+    private let networkMonitor = NetworkMonitor()
+    private var client: MihomoClient?
+
+    private var streamTasks: [Task<Void, Never>] = []
+    private var toastClearTask: Task<Void, Never>?
+    private var isShuttingDown = false
+    private let maxLogCount = 1000
+
+    public var activeProfile: Profile? {
+        guard let activeProfileId else { return profiles.first }
+        return profiles.first(where: { $0.id == activeProfileId }) ?? profiles.first
+    }
+
+    public var menuBarSpeedText: String? {
+        guard settings.showSpeedInMenuBar, coreStatus.isRunning else { return nil }
+        return "↑\(ByteFormatter.formatCompactRate(traffic.up)) ↓\(ByteFormatter.formatCompactRate(traffic.down))"
+    }
+
+    public var onStatusBarNeedsUpdate: (() -> Void)?
+    public var onOpenMainWindow: ((DashboardTab?) -> Void)?
+
+    public init() {
+        self.processManager = MihomoProcessManager(pidFileURL: storage.pidFileURL)
+        loadPersistedState()
+        launchAtLogin = (SMAppService.mainApp.status == .enabled)
+    }
+
+    private func loadPersistedState() {
+        let state = storage.loadState()
+        self.profiles = state.profiles
+        self.activeProfileId = state.activeProfileId ?? state.profiles.first?.id
+        self.customRules = state.customRules
+        self.rawOverrideYAML = state.rawOverrideYAML
+        self.settings = state.settings
+
+        // Crash recovery: if a previous run died while owning system proxy, clear it first.
+        if state.systemProxyWasActiveByUs {
+            SystemProxyManager.disableSync()
+            self.settings.systemProxyEnabled = false
+            persistState(proxyOwnedByUs: false)
+        }
+
+        self.binaryPath = storage.locateMihomoBinary(customPath: settings.customMihomoPath)?.path
+    }
+
+    public func persistState(proxyOwnedByUs: Bool? = nil) {
+        let state = AppPersistedState(
+            profiles: profiles,
+            activeProfileId: activeProfileId,
+            customRules: customRules,
+            rawOverrideYAML: rawOverrideYAML,
+            settings: settings,
+            systemProxyWasActiveByUs: proxyOwnedByUs ?? settings.systemProxyEnabled
+        )
+        try? storage.saveState(state)
+    }
+
+    // MARK: - Lifecycle
+
+    public func bootstrap() async {
+        await processManager.cleanupStaleProcess()
+        tunHelperStatus = await tunHelperManager.status()
+        refreshBinaryLocation()
+
+        networkMonitor.start(
+            onPathChange: { [weak self] satisfied in
+                Task { @MainActor in
+                    guard let self, satisfied, self.coreStatus.isRunning else { return }
+                    self.appendLocalLog(level: "info", message: "检测到网络切换，正在同步状态...")
+                    if self.settings.systemProxyEnabled {
+                        try? await self.systemProxyManager.enable(
+                            port: self.settings.mixedPort,
+                            bypassDomains: self.settings.bypassDomains
+                        )
+                    }
+                    await self.refreshProxiesAndRules()
+                }
+            },
+            onWake: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.settings.autoRefreshOnWake, self.coreStatus.isRunning else { return }
+                    self.appendLocalLog(level: "info", message: "系统已从休眠唤醒，正在恢复连接...")
+                    if self.settings.systemProxyEnabled {
+                        try? await self.systemProxyManager.enable(
+                            port: self.settings.mixedPort,
+                            bypassDomains: self.settings.bypassDomains
+                        )
+                    }
+                    await self.refreshProxiesAndRules()
+                }
+            }
+        )
+
+        guard binaryPath != nil else {
+            coreStatus = .missingBinary
+            onStatusBarNeedsUpdate?()
+            return
+        }
+
+        await startCore()
+    }
+
+    public func refreshBinaryLocation() {
+        binaryPath = storage.locateMihomoBinary(customPath: settings.customMihomoPath)?.path
+        if binaryPath == nil && !coreStatus.isRunning {
+            coreStatus = .missingBinary
+        }
+    }
+
+    public func startCore() async {
+        guard let binaryURL = storage.locateMihomoBinary(customPath: settings.customMihomoPath) else {
+            coreStatus = .missingBinary
+            binaryPath = nil
+            onStatusBarNeedsUpdate?()
+            return
+        }
+        binaryPath = binaryURL.path
+        coreStatus = .starting
+        errorBanner = nil
+        onStatusBarNeedsUpdate?()
+
+        do {
+            let port = try MihomoProcessManager.findFreeLocalPort()
+            let secret = MihomoProcessManager.generateRandomSecret()
+            let compiled = compileCurrentConfig(controllerPort: port, controllerSecret: secret)
+
+            // Validate before swapping runtime config.
+            let candidateURL = try storage.writeValidationConfig(compiled)
+            try await processManager.validateConfig(
+                binaryURL: binaryURL,
+                dataDir: storage.baseDirectory,
+                configURL: candidateURL
+            )
+            try storage.writeRuntimeConfig(compiled)
+
+            try await processManager.start(
+                binaryURL: binaryURL,
+                dataDir: storage.baseDirectory,
+                configURL: storage.runtimeConfigURL,
+                port: port,
+                secret: secret,
+                onLogLine: { [weak self] line in
+                    Task { @MainActor in
+                        self?.appendLocalLog(level: "info", message: line)
+                    }
+                },
+                onUnexpectedExit: { [weak self] status in
+                    Task { @MainActor in
+                        guard let self, !self.isShuttingDown else { return }
+                        self.stopStreams()
+                        self.coreStatus = .error("内核意外退出 (code \(status))")
+                        self.errorBanner = "Mihomo 内核意外退出 (退出码 \(status))"
+                        if self.settings.systemProxyEnabled {
+                            await self.systemProxyManager.disable()
+                            self.settings.systemProxyEnabled = false
+                            self.persistState(proxyOwnedByUs: false)
+                        }
+                        self.onStatusBarNeedsUpdate?()
+                    }
+                }
+            )
+
+            let apiClient = MihomoClient(port: port, secret: secret)
+            self.client = apiClient
+
+            // Wait briefly for controller HTTP socket to become ready.
+            var version: MihomoVersion?
+            for _ in 0..<25 {
+                if let v = try? await apiClient.fetchVersion() {
+                    version = v
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+
+            guard let version else {
+                throw MihomoProcessError.launchFailed("控制接口未在预期时间内响应")
+            }
+
+            coreVersion = version.version
+            coreStatus = .running(port: port)
+            appendLocalLog(level: "info", message: "Mihomo \(version.version) 启动成功 (127.0.0.1:\(port))")
+
+            if settings.systemProxyEnabled {
+                try? await systemProxyManager.enable(
+                    port: settings.mixedPort,
+                    bypassDomains: settings.bypassDomains
+                )
+                persistState(proxyOwnedByUs: true)
+            }
+
+            await refreshProxiesAndRules()
+            startStreams(with: apiClient)
+            onStatusBarNeedsUpdate?()
+        } catch {
+            coreStatus = .error(error.localizedDescription)
+            errorBanner = error.localizedDescription
+            appendLocalLog(level: "error", message: error.localizedDescription)
+            onStatusBarNeedsUpdate?()
+        }
+    }
+
+    public func restartCore() async {
+        stopStreams()
+        await processManager.stop()
+        client = nil
+        coreStatus = .stopped
+        traffic = MihomoTraffic()
+        onStatusBarNeedsUpdate?()
+        await startCore()
+    }
+
+    public func stopCore() async {
+        stopStreams()
+        await processManager.stop()
+        client = nil
+        coreStatus = .stopped
+        traffic = MihomoTraffic()
+        connections = []
+        if settings.systemProxyEnabled {
+            await systemProxyManager.disable()
+            settings.systemProxyEnabled = false
+            persistState(proxyOwnedByUs: false)
+        }
+        onStatusBarNeedsUpdate?()
+    }
+
+    public func shutdownCleanly() {
+        isShuttingDown = true
+        stopStreams()
+        networkMonitor.stop()
+        if settings.systemProxyEnabled {
+            SystemProxyManager.disableSync()
+            persistState(proxyOwnedByUs: false)
+        }
+        MihomoProcessManager.stopSync(pidFileURL: storage.pidFileURL)
+    }
+
+    // MARK: - Config Compilation & Hot Reload
+
+    public func compileCurrentConfig(controllerPort: Int? = nil, controllerSecret: String? = nil) -> String {
+        let baseYAML: String?
+        if let profile = activeProfile {
+            baseYAML = storage.loadProfileYAML(for: profile)
+        } else {
+            baseYAML = nil
+        }
+
+        return ConfigCompiler.compile(
+            baseYAML: baseYAML,
+            customRules: customRules,
+            rawOverrideYAML: rawOverrideYAML,
+            settings: settings,
+            controllerPort: controllerPort ?? 19090,
+            controllerSecret: controllerSecret ?? "preview"
+        )
+    }
+
+    public func applyConfigAndReload() async {
+        persistState()
+        guard let binaryURL = storage.locateMihomoBinary(customPath: settings.customMihomoPath) else {
+            coreStatus = .missingBinary
+            return
+        }
+        guard let port = await processManager.activePort,
+              let secret = await processManager.activeSecret,
+              let client else {
+            await startCore()
+            return
+        }
+
+        do {
+            let compiled = compileCurrentConfig(controllerPort: port, controllerSecret: secret)
+            let candidateURL = try storage.writeValidationConfig(compiled)
+            try await processManager.validateConfig(
+                binaryURL: binaryURL,
+                dataDir: storage.baseDirectory,
+                configURL: candidateURL
+            )
+            try storage.writeRuntimeConfig(compiled)
+            try await client.reloadConfig(path: storage.runtimeConfigURL.path)
+            errorBanner = nil
+
+            if settings.systemProxyEnabled {
+                try? await systemProxyManager.enable(
+                    port: settings.mixedPort,
+                    bypassDomains: settings.bypassDomains
+                )
+            }
+            await refreshProxiesAndRules()
+            showToast("配置已校验并热重载")
+        } catch {
+            errorBanner = error.localizedDescription
+            appendLocalLog(level: "error", message: error.localizedDescription)
+        }
+    }
+
+    // MARK: - Mode / Proxy / TUN Controls
+
+    public func switchMode(_ newMode: ProxyMode) async {
+        settings.mode = newMode
+        persistState()
+        onStatusBarNeedsUpdate?()
+        if let client {
+            do {
+                try await client.patchMode(newMode)
+                showToast("已切换至\(newMode.displayName)模式")
+            } catch {
+                errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    public func toggleSystemProxy() async {
+        let target = !settings.systemProxyEnabled
+        if target && !coreStatus.isRunning {
+            errorBanner = "请先启动 mihomo 内核后再开启系统代理"
+            return
+        }
+        settings.systemProxyEnabled = target
+        if target {
+            do {
+                try await systemProxyManager.enable(
+                    port: settings.mixedPort,
+                    bypassDomains: settings.bypassDomains
+                )
+                persistState(proxyOwnedByUs: true)
+                showToast("系统代理已开启 (127.0.0.1:\(settings.mixedPort))")
+            } catch {
+                settings.systemProxyEnabled = false
+                persistState(proxyOwnedByUs: false)
+                errorBanner = error.localizedDescription
+            }
+        } else {
+            await systemProxyManager.disable()
+            persistState(proxyOwnedByUs: false)
+            showToast("系统代理已关闭")
+        }
+        onStatusBarNeedsUpdate?()
+    }
+
+    public func toggleTun() async {
+        let target = !settings.tunEnabled
+        tunHelperStatus = await tunHelperManager.status()
+
+        if target {
+            guard let binaryURL = storage.locateMihomoBinary(customPath: settings.customMihomoPath) else {
+                errorBanner = "未找到 mihomo 二进制文件，无法启用 TUN"
+                return
+            }
+            settings.tunEnabled = true
+            persistState()
+            let compiled = compileCurrentConfig(
+                controllerPort: await processManager.activePort ?? 19090,
+                controllerSecret: await processManager.activeSecret ?? MihomoProcessManager.generateRandomSecret()
+            )
+            do {
+                let candidateURL = try storage.writeValidationConfig(compiled)
+                try await processManager.validateConfig(
+                    binaryURL: binaryURL,
+                    dataDir: storage.baseDirectory,
+                    configURL: candidateURL
+                )
+                try storage.writeRuntimeConfig(compiled)
+                try await tunHelperManager.installAndStart(
+                    binaryURL: binaryURL,
+                    configURL: storage.runtimeConfigURL
+                )
+                tunHelperStatus = await tunHelperManager.status()
+                showToast("TUN 模式已通过 Helper 启动")
+            } catch {
+                settings.tunEnabled = false
+                persistState()
+                errorBanner = error.localizedDescription
+            }
+        } else {
+            settings.tunEnabled = false
+            persistState()
+            do {
+                try await tunHelperManager.stop()
+                tunHelperStatus = await tunHelperManager.status()
+                showToast("TUN 模式已关闭")
+            } catch {
+                errorBanner = error.localizedDescription
+            }
+        }
+        onStatusBarNeedsUpdate?()
+    }
+
+    public func uninstallTunHelper() async {
+        do {
+            try await tunHelperManager.uninstall()
+            settings.tunEnabled = false
+            persistState()
+            tunHelperStatus = await tunHelperManager.status()
+            showToast("已卸载 TUN Helper")
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    // MARK: - Proxies & Delay Testing
+
+    public func refreshProxiesAndRules() async {
+        guard let client else { return }
+        do {
+            let map = try await client.fetchProxies()
+            proxyNodes = map
+            orderedGroupNames = buildOrderedGroupNames(from: map)
+        } catch {
+            appendLocalLog(level: "warning", message: "获取节点列表失败: \(error.localizedDescription)")
+        }
+
+        if let rules = try? await client.fetchRules() {
+            activeRules = rules
+        }
+    }
+
+    private func buildOrderedGroupNames(from map: [String: MihomoProxyNode]) -> [String] {
+        var result: [String] = []
+        if let globalAll = map["GLOBAL"]?.all {
+            for name in globalAll {
+                if let node = map[name], node.isGroup, name != "GLOBAL" {
+                    result.append(name)
+                }
+            }
+        }
+        for (name, node) in map where node.isGroup && name != "GLOBAL" {
+            if !result.contains(name) {
+                result.append(name)
+            }
+        }
+        if map["GLOBAL"] != nil && !result.contains("GLOBAL") {
+            result.append("GLOBAL")
+        }
+        return result
+    }
+
+    public func selectProxy(group: String, node: String) async {
+        guard let client else { return }
+        do {
+            try await client.selectProxy(group: group, node: node)
+            if let existing = proxyNodes[group] {
+                proxyNodes[group] = MihomoProxyNode(
+                    name: existing.name,
+                    type: existing.type,
+                    udp: existing.udp,
+                    now: node,
+                    all: existing.all,
+                    history: existing.history,
+                    alive: existing.alive
+                )
+            }
+            showToast("\(group) → \(node)")
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func testGroupDelay(group: String) async {
+        guard let client, let nodeNames = proxyNodes[group]?.all, !nodeNames.isEmpty else { return }
+        isTestingGroup.insert(group)
+        defer { isTestingGroup.remove(group) }
+
+        let targets = nodeNames.filter { name in
+            guard let n = proxyNodes[name] else { return false }
+            return !n.isGroup && name != "DIRECT" && name != "REJECT"
+        }
+        let testList = targets.isEmpty ? nodeNames : targets
+        let delays = await client.testGroupDelays(
+            names: testList,
+            testURL: settings.delayTestURL,
+            timeoutMs: settings.delayTestTimeoutMs
+        )
+
+        for (name, delay) in delays {
+            if let existing = proxyNodes[name] {
+                let history = delay > 0 ? [MihomoDelayHistory(time: nil, delay: delay)] : []
+                proxyNodes[name] = MihomoProxyNode(
+                    name: existing.name,
+                    type: existing.type,
+                    udp: existing.udp,
+                    now: existing.now,
+                    all: existing.all,
+                    history: history,
+                    alive: delay > 0
+                )
+            }
+        }
+        showToast("\(group) 测速完成")
+    }
+
+    // MARK: - Profiles
+
+    public func addProfileFromURL(name: String, url: String) async {
+        isRefreshingProfile = true
+        defer { isRefreshingProfile = false }
+
+        do {
+            let fetched = try await SubscriptionFetcher.fetch(from: url)
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let profile = Profile(
+                name: trimmedName.isEmpty ? (fetched.suggestedName ?? "新订阅") : trimmedName,
+                url: url.trimmingCharacters(in: .whitespacesAndNewlines),
+                updatedAt: Date(),
+                subscriptionInfo: fetched.subscriptionInfo
+            )
+            try storage.saveProfileYAML(fetched.yaml, for: profile)
+            profiles.append(profile)
+            if activeProfileId == nil {
+                activeProfileId = profile.id
+            }
+            persistState()
+            showToast("订阅已添加: \(profile.name)")
+            if activeProfileId == profile.id {
+                await applyConfigAndReload()
+            }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func importLocalProfile(from fileURL: URL) async {
+        do {
+            let content = try String(contentsOf: fileURL, encoding: .utf8)
+            let normalized = ConfigCompiler.stripBOMAndNormalize(content)
+            let name = fileURL.deletingPathExtension().lastPathComponent
+            let profile = Profile(name: name, url: nil, updatedAt: Date())
+            try storage.saveProfileYAML(normalized, for: profile)
+            profiles.append(profile)
+            activeProfileId = profile.id
+            persistState()
+            showToast("已导入本地配置: \(name)")
+            await applyConfigAndReload()
+        } catch {
+            errorBanner = "导入配置失败: \(error.localizedDescription)"
+        }
+    }
+
+    public func refreshProfile(_ profile: Profile) async {
+        guard let url = profile.url, !url.isEmpty else {
+            showToast("本地配置无需刷新")
+            return
+        }
+        isRefreshingProfile = true
+        defer { isRefreshingProfile = false }
+
+        do {
+            let fetched = try await SubscriptionFetcher.fetch(from: url)
+            var updated = profile
+            updated.updatedAt = Date()
+            if let info = fetched.subscriptionInfo {
+                updated.subscriptionInfo = info
+            }
+            try storage.saveProfileYAML(fetched.yaml, for: updated)
+            if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
+                profiles[idx] = updated
+            }
+            persistState()
+            showToast("订阅已更新: \(updated.name)")
+            if activeProfileId == profile.id {
+                await applyConfigAndReload()
+            }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func switchProfile(_ profile: Profile) async {
+        activeProfileId = profile.id
+        persistState()
+        await applyConfigAndReload()
+    }
+
+    public func deleteProfile(_ profile: Profile) async {
+        storage.deleteProfileYAML(for: profile)
+        profiles.removeAll { $0.id == profile.id }
+        if activeProfileId == profile.id {
+            activeProfileId = profiles.first?.id
+            persistState()
+            await applyConfigAndReload()
+        } else {
+            persistState()
+        }
+    }
+
+    // MARK: - Custom Rules
+
+    public func addCustomRule(_ rule: CustomRule) async {
+        customRules.insert(rule, at: 0)
+        await applyConfigAndReload()
+    }
+
+    public func addQuickRuleFromConnection(
+        host: String,
+        target: String,
+        type: CustomRuleType = .domainSuffix
+    ) async {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let rule = CustomRule(enabled: true, type: type, payload: trimmed, target: target)
+        // Avoid duplicate exact entries.
+        customRules.removeAll { $0.type == type && $0.payload.lowercased() == trimmed.lowercased() }
+        customRules.insert(rule, at: 0)
+        showToast("已添加规则: \(rule.formattedRule)")
+        await applyConfigAndReload()
+    }
+
+    public func toggleCustomRule(id: UUID) async {
+        guard let idx = customRules.firstIndex(where: { $0.id == id }) else { return }
+        customRules[idx].enabled.toggle()
+        await applyConfigAndReload()
+    }
+
+    public func deleteCustomRule(id: UUID) async {
+        customRules.removeAll { $0.id == id }
+        await applyConfigAndReload()
+    }
+
+    public func moveCustomRule(from index: Int, direction: Int) async {
+        let newIndex = index + direction
+        guard customRules.indices.contains(index), customRules.indices.contains(newIndex) else { return }
+        customRules.swapAt(index, newIndex)
+        await applyConfigAndReload()
+    }
+
+    // MARK: - Connections
+
+    public func closeConnection(id: String) async {
+        guard let client else { return }
+        try? await client.closeConnection(id: id)
+    }
+
+    public func closeAllConnections() async {
+        guard let client else { return }
+        try? await client.closeAllConnections()
+        showToast("已断开全部连接")
+    }
+
+    // MARK: - Core Binary Management
+
+    public func installMihomoFromGitHub() async {
+        isDownloadingCore = true
+        errorBanner = nil
+        defer { isDownloadingCore = false }
+
+        do {
+            let tag = try await MihomoDownloader.downloadLatest(to: storage.installedMihomoURL)
+            refreshBinaryLocation()
+            showToast("已安装 Mihomo \(tag)")
+            await restartCore()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func setCustomMihomoPath(_ path: String) async {
+        settings.customMihomoPath = path
+        persistState()
+        refreshBinaryLocation()
+        if binaryPath != nil {
+            await restartCore()
+        }
+    }
+
+    public func toggleLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        } catch {
+            errorBanner = "设置开机自启失败: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Utilities
+
+    public func copyTerminalProxyCommand() {
+        let port = settings.mixedPort
+        let command = "export https_proxy=http://127.0.0.1:\(port) http_proxy=http://127.0.0.1:\(port) all_proxy=socks5://127.0.0.1:\(port)"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
+        showToast("已复制终端代理命令")
+    }
+
+    public func revealDataDirectoryInFinder() {
+        try? storage.ensureDirectories()
+        NSWorkspace.shared.open(storage.baseDirectory)
+    }
+
+    public func clearLogs() {
+        logs.removeAll()
+    }
+
+    public func showToast(_ message: String) {
+        toastMessage = message
+        toastClearTask?.cancel()
+        toastClearTask = Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            if !Task.isCancelled {
+                toastMessage = nil
+            }
+        }
+    }
+
+    // MARK: - WebSocket Streams
+
+    private func startStreams(with client: MihomoClient) {
+        stopStreams()
+
+        let trafficTask = Task { [weak self] in
+            let stream = await client.trafficStream()
+            for await item in stream {
+                if Task.isCancelled { break }
+                self?.traffic = item
+                if self?.settings.showSpeedInMenuBar == true {
+                    self?.onStatusBarNeedsUpdate?()
+                }
+            }
+        }
+
+        let connectionsTask = Task { [weak self] in
+            let stream = await client.connectionsStream()
+            for await snap in stream {
+                if Task.isCancelled { break }
+                self?.connections = snap.connections ?? []
+                self?.totalUpload = snap.uploadTotal ?? 0
+                self?.totalDownload = snap.downloadTotal ?? 0
+                self?.coreMemory = snap.memory ?? 0
+            }
+        }
+
+        let logsTask = Task { [weak self] in
+            let stream = await client.logsStream(level: .debug)
+            for await entry in stream {
+                if Task.isCancelled { break }
+                guard let self, !self.isLogsPaused else { continue }
+                self.appendLog(entry)
+            }
+        }
+
+        streamTasks = [trafficTask, connectionsTask, logsTask]
+    }
+
+    private func stopStreams() {
+        for task in streamTasks {
+            task.cancel()
+        }
+        streamTasks.removeAll()
+    }
+
+    private func appendLocalLog(level: String, message: String) {
+        guard !isLogsPaused else { return }
+        appendLog(MihomoLogEntry(type: level, payload: message))
+    }
+
+    private func appendLog(_ entry: MihomoLogEntry) {
+        logs.append(entry)
+        if logs.count > maxLogCount {
+            logs.removeFirst(logs.count - maxLogCount)
+        }
+    }
+}
