@@ -156,7 +156,7 @@ struct ProxiesView: View {
                     regionFilterBar
                 }
 
-                if !favoriteProxyNames.isEmpty {
+                if !favoriteProxyNames.isEmpty || !recentProxyNames.isEmpty {
                     favoritesBar
                 }
             }
@@ -197,7 +197,8 @@ struct ProxiesView: View {
     private func currentRouteStrip(for groupName: String) -> some View {
         let leaf = ProxyChainResolver.resolveLeafNode(for: groupName, in: state.proxyNodes)
         let activeName = leaf?.name ?? state.proxyNodes[groupName]?.now ?? "未选择"
-        let region = ProxyRegionClassifier.classify(activeName)
+        let canTestActive = activeName != "未选择" && activeName != "DIRECT" && activeName != "REJECT"
+        let isTestingActive = state.isTestingNodes.contains(activeName)
 
         return HStack(spacing: 8) {
             Circle()
@@ -208,12 +209,29 @@ struct ProxiesView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
-            Text(region == .other ? activeName : "\(region.flag) \(activeName)")
+            Text(ProxyRegionClassifier.displayNameWithFlag(activeName))
                 .font(.caption.weight(.semibold))
                 .lineLimit(1)
 
             if let leaf, (leaf.latestDelay != nil || leaf.alive == false) {
                 DelayBadge(delay: leaf.latestDelay, alive: leaf.alive)
+            }
+
+            if canTestActive {
+                Button {
+                    Task { await state.testSingleProxyDelay(name: activeName) }
+                } label: {
+                    if isTestingActive {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(isTestingActive)
+                .help("测速当前节点")
             }
 
             Spacer(minLength: 8)
@@ -266,47 +284,70 @@ struct ProxiesView: View {
         state.settings.favoriteProxies.filter { state.proxyNodes[$0] != nil }
     }
 
+    private var recentProxyNames: [String] {
+        let favSet = Set(favoriteProxyNames)
+        return state.settings.recentProxies.filter { state.proxyNodes[$0] != nil && !favSet.contains($0) }
+    }
+
     private var favoritesBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                HStack(spacing: 3) {
-                    Image(systemName: "star.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.yellow)
-                    Text("收藏")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(favoriteProxyNames, id: \.self) { name in
-                    let node = state.proxyNodes[name]
-                    let isSelected = primarySelectableGroup.flatMap { state.proxyNodes[$0]?.now } == name
-                    let region = ProxyRegionClassifier.classify(name)
-                    Button {
-                        if let group = primarySelectableGroup {
-                            Task { await state.selectProxy(group: group, node: name) }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("\(region.flag) \(name)")
-                                .font(.caption.weight(isSelected ? .semibold : .regular))
-                                .lineLimit(1)
-                            if let delay = node?.latestDelay, delay > 0 {
-                                Text("\(delay)ms")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : .secondary)
-                            }
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(isSelected ? Color.accentColor : SCTheme.cardSurface))
-                        .overlay(Capsule().strokeBorder(isSelected ? Color.clear : SCTheme.hairline, lineWidth: 0.7))
-                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                if !favoriteProxyNames.isEmpty {
+                    HStack(spacing: 3) {
+                        Image(systemName: "star.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.yellow)
+                        Text("收藏")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
-                    .help(primarySelectableGroup.map { "点击在「\($0)」中快速切换到此节点" } ?? name)
+                    ForEach(favoriteProxyNames, id: \.self) { name in
+                        quickAccessChip(name: name)
+                    }
+                }
+                if !recentProxyNames.isEmpty {
+                    HStack(spacing: 3) {
+                        Image(systemName: "clock")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("最近")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(recentProxyNames, id: \.self) { name in
+                        quickAccessChip(name: name)
+                    }
                 }
             }
         }
+    }
+
+    private func quickAccessChip(name: String) -> some View {
+        let node = state.proxyNodes[name]
+        let isSelected = primarySelectableGroup.flatMap { state.proxyNodes[$0]?.now } == name
+        return Button {
+            if let group = primarySelectableGroup {
+                Task { await state.selectProxy(group: group, node: name) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(ProxyRegionClassifier.displayNameWithFlag(name))
+                    .font(.caption.weight(isSelected ? .semibold : .regular))
+                    .lineLimit(1)
+                if let delay = node?.latestDelay, delay > 0 {
+                    Text("\(delay)ms")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.85) : .secondary)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(isSelected ? Color.accentColor : SCTheme.cardSurface))
+            .overlay(Capsule().strokeBorder(isSelected ? Color.clear : SCTheme.hairline, lineWidth: 0.7))
+            .foregroundStyle(isSelected ? Color.white : Color.primary)
+        }
+        .buttonStyle(.plain)
+        .help(primarySelectableGroup.map { "点击在「\($0)」中快速切换到此节点" } ?? name)
     }
 
     private var regionFilterBar: some View {
@@ -376,8 +417,9 @@ struct ProxiesView: View {
     private func initializeExpansionIfNeeded() {
         guard !state.hasInitializedProxyExpansion, !state.orderedGroupNames.isEmpty else { return }
         state.hasInitializedProxyExpansion = true
-        if let first = state.orderedGroupNames.first {
-            state.expandedProxyGroups.insert(first)
+        if let firstSelectable = visibleBaseGroupNames.first(where: { state.proxyNodes[$0]?.isSelectable == true })
+            ?? visibleBaseGroupNames.first {
+            state.expandedProxyGroups.insert(firstSelectable)
         }
         for name in state.orderedGroupNames where name != "GLOBAL" {
             let count = state.proxyNodes[name]?.all?.count ?? 0
@@ -680,11 +722,6 @@ private struct ProxyNodeCard: View {
         name != "DIRECT" && name != "REJECT"
     }
 
-    private var regionFlagPrefix: String {
-        let region = ProxyRegionClassifier.classify(name)
-        return region == .other ? "" : "\(region.flag) "
-    }
-
     var body: some View {
         HStack(spacing: 6) {
             Button {
@@ -692,7 +729,7 @@ private struct ProxyNodeCard: View {
             } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 5) {
-                        Text("\(regionFlagPrefix)\(name)")
+                        Text(ProxyRegionClassifier.displayNameWithFlag(name))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
