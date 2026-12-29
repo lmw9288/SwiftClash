@@ -227,4 +227,41 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertTrue(decoded.proxyGuardEnabled)
         XCTAssertEqual(decoded.bypassDomains, ["localhost"])
     }
+
+    func testParsePrimaryInterfaceAndServiceMap() {
+        let scutilIPv4 = """
+        <dictionary> {
+          PrimaryInterface : en0
+          PrimaryService : 1A5F5CCB-CB6C-45D7-A812-DFE603342020
+          Router : 10.0.10.1
+        }
+        """
+        XCTAssertEqual(SystemProxyManager.parsePrimaryInterface(from: scutilIPv4), "en0")
+
+        let order = """
+        An asterisk (*) denotes that a network service is disabled.
+        (1) USB 10/100/1000 LAN
+        (Hardware Port: USB 10/100/1000 LAN, Device: en7)
+
+        (2) Wi-Fi
+        (Hardware Port: Wi-Fi, Device: en0)
+
+        (3) Clash Mi (system)
+        (Hardware Port: com.nebula.clashmi, Device: )
+        """
+        let map = SystemProxyManager.parseServiceMap(from: order)
+        XCTAssertEqual(map.count, 2)
+        XCTAssertEqual(map[1].name, "Wi-Fi")
+        XCTAssertEqual(map[1].device, "en0")
+    }
+
+    func testAsyncProcessRunnerNormalAndTimeout() async {
+        let ok = await AsyncProcessRunner.run(executable: "/bin/echo", arguments: ["swiftclash-ok"], timeoutSeconds: 2.0)
+        XCTAssertEqual(ok.exitCode, 0)
+        XCTAssertFalse(ok.timedOut)
+        XCTAssertTrue(ok.stdout.contains("swiftclash-ok"))
+
+        let timed = await AsyncProcessRunner.run(executable: "/bin/sleep", arguments: ["5"], timeoutSeconds: 0.25)
+        XCTAssertTrue(timed.timedOut)
+    }
 }

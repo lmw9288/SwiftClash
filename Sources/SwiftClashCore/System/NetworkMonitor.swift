@@ -2,12 +2,14 @@ import AppKit
 import Foundation
 import Network
 
-/// Watches network interface changes (Wi-Fi <-> Ethernet) and macOS sleep/wake cycles.
+/// Watches real network interface changes (Wi-Fi <-> Ethernet) and macOS sleep/wake cycles.
+/// Filters out proxy-only `SystemConfiguration` updates to prevent feedback loops.
 public final class NetworkMonitor: @unchecked Sendable {
     private let pathMonitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "com.swiftclash.network-monitor")
     private var wakeObserver: NSObjectProtocol?
-    private var lastStatus: NWPath.Status?
+    private var lastSignature: (status: NWPath.Status, primaryInterface: String?)?
+    private var debounceWorkItem: DispatchWorkItem?
 
     public init() {}
 
@@ -17,10 +19,24 @@ public final class NetworkMonitor: @unchecked Sendable {
     ) {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
-            let previous = self.lastStatus
-            self.lastStatus = path.status
-            guard previous != nil else { return }
-            onPathChange(path.status == .satisfied)
+            let signature = (status: path.status, primaryInterface: path.availableInterfaces.first?.name)
+            guard let previous = self.lastSignature else {
+                self.lastSignature = signature
+                return
+            }
+            // Ignore proxy-only SystemConfiguration mutations where status and interface are unchanged.
+            guard previous.status != signature.status || previous.primaryInterface != signature.primaryInterface else {
+                return
+            }
+            self.lastSignature = signature
+
+            let satisfied = (path.status == .satisfied)
+            self.debounceWorkItem?.cancel()
+            let work = DispatchWorkItem {
+                onPathChange(satisfied)
+            }
+            self.debounceWorkItem = work
+            self.queue.asyncAfter(deadline: .now() + 1.5, execute: work)
         }
         pathMonitor.start(queue: queue)
 
@@ -34,6 +50,8 @@ public final class NetworkMonitor: @unchecked Sendable {
     }
 
     public func stop() {
+        debounceWorkItem?.cancel()
+        debounceWorkItem = nil
         pathMonitor.cancel()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)

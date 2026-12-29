@@ -74,14 +74,12 @@ public actor MihomoProcessManager {
         return Int(UInt16(bigEndian: boundAddr.sin_port))
     }
 
-    /// Returns `true` if no active TCP listener owns `port` and it can be bound with `SO_REUSEADDR`
-    /// (avoids false positives from lingering `TIME_WAIT` sockets after a proxy restart).
+    /// Returns `true` if no active TCP listener owns `port`.
+    /// Intentionally ignores `TIME_WAIT` sockets because Go's `net.Listen` inside `mihomo`
+    /// sets `SO_REUSEADDR` natively and binds `TIME_WAIT` ports immediately.
     public static func isLocalPortAvailable(_ port: Int) -> Bool {
         guard (1...65535).contains(port) else { return false }
-        if hasActiveTCPListener(address: "127.0.0.1", port: port) {
-            return false
-        }
-        return canBindIPv4WithReuseAddr(address: "127.0.0.1", port: port)
+        return !hasActiveTCPListener(address: "127.0.0.1", port: port)
     }
 
     private static func hasActiveTCPListener(address: String, port: Int) -> Bool {
@@ -113,7 +111,7 @@ public actor MihomoProcessManager {
         }
 
         var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-        let polled = Darwin.poll(&pfd, 1, 150)
+        let polled = Darwin.poll(&pfd, 1, 80)
         guard polled > 0 else {
             return false
         }
@@ -124,28 +122,6 @@ public actor MihomoProcessManager {
             return soError == 0
         }
         return false
-    }
-
-    private static func canBindIPv4WithReuseAddr(address: String, port: Int) -> Bool {
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-        defer { Darwin.close(fd) }
-
-        var reuse: Int32 = 1
-        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(UInt16(port)).bigEndian
-        addr.sin_addr = in_addr(s_addr: inet_addr(address))
-
-        let result = withUnsafePointer(to: &addr) { ptr -> Int32 in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        return result == 0
     }
 
     /// Returns `preferred` if free, otherwise the first available port in `fallbackRange` (or an ephemeral port).
@@ -175,7 +151,7 @@ public actor MihomoProcessManager {
     }
 
     /// Reaps any stale SwiftClash-managed `mihomo` process recorded in `pidFileURL`.
-    public func cleanupStaleProcess() {
+    public func cleanupStaleProcess() async {
         guard let content = try? String(contentsOf: pidFileURL, encoding: .utf8),
               let pid = Int32(content.trimmingCharacters(in: .whitespacesAndNewlines)),
               pid > 0 else {
@@ -183,61 +159,56 @@ public actor MihomoProcessManager {
         }
         defer { try? FileManager.default.removeItem(at: pidFileURL) }
 
-        // Only terminate if the PID is still alive and looks like mihomo.
-        if kill(pid, 0) == 0 && Self.processNameContainsMihomo(pid: pid) {
+        guard kill(pid, 0) == 0 else { return }
+        let isMihomo = await Self.processNameContainsMihomoAsync(pid: pid)
+        if isMihomo {
             kill(pid, SIGTERM)
             for _ in 0..<10 {
                 if kill(pid, 0) != 0 { return }
-                usleep(100_000)
+                try? await Task.sleep(for: .milliseconds(80))
             }
             kill(pid, SIGKILL)
         }
     }
 
-    private static func processNameContainsMihomo(pid: Int32) -> Bool {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/ps")
-        task.arguments = ["-p", String(pid), "-o", "comm="]
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = FileHandle.nullDevice
-        do {
-            try task.run()
-            task.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let output = (String(data: data, encoding: .utf8) ?? "").lowercased()
-            return output.contains("mihomo") || output.contains("clash")
-        } catch {
-            return false
-        }
+    private static func processNameContainsMihomoAsync(pid: Int32) async -> Bool {
+        let result = await AsyncProcessRunner.run(
+            executable: "/bin/ps",
+            arguments: ["-p", String(pid), "-o", "comm="],
+            timeoutSeconds: 2.0
+        )
+        let output = result.stdout.lowercased()
+        return output.contains("mihomo") || output.contains("clash")
     }
 
-    /// Runs `mihomo -t -d <dataDir> -f <configURL>` to validate a candidate config before applying it.
-    public func validateConfig(binaryURL: URL, dataDir: URL, configURL: URL) throws {
-        let task = Process()
-        task.executableURL = binaryURL
-        task.arguments = ["-t", "-d", dataDir.path, "-f", configURL.path]
+    private static func processNameContainsMihomoSync(pid: Int32) -> Bool {
+        let result = AsyncProcessRunner.runSyncWithTimeout(
+            executable: "/bin/ps",
+            arguments: ["-p", String(pid), "-o", "comm="],
+            timeoutSeconds: 0.5
+        )
+        let output = result.stdout.lowercased()
+        return output.contains("mihomo") || output.contains("clash")
+    }
 
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        task.standardOutput = outPipe
-        task.standardError = errPipe
+    /// Runs `mihomo -t -d <dataDir> -f <configURL>` asynchronously with timeout and safe pipe draining.
+    public func validateConfig(binaryURL: URL, dataDir: URL, configURL: URL) async throws {
+        let result = await AsyncProcessRunner.run(
+            executable: binaryURL.path,
+            arguments: ["-t", "-d", dataDir.path, "-f", configURL.path],
+            timeoutSeconds: 8.0
+        )
 
-        do {
-            try task.run()
-            task.waitUntilExit()
-        } catch {
-            throw MihomoProcessError.validationFailed(error.localizedDescription)
+        if result.timedOut {
+            throw MihomoProcessError.validationFailed("配置校验超时")
         }
 
-        if task.terminationStatus != 0 {
-            let stdout = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            let combined = [stdout, stderr]
+        if result.exitCode != 0 {
+            let combined = [result.stdout, result.stderr]
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n")
-            throw MihomoProcessError.validationFailed(combined.isEmpty ? "退出码 \(task.terminationStatus)" : combined)
+            throw MihomoProcessError.validationFailed(combined.isEmpty ? "退出码 \(result.exitCode)" : combined)
         }
     }
 
@@ -249,9 +220,9 @@ public actor MihomoProcessManager {
         secret: String,
         onLogLine: @escaping @Sendable (String) -> Void,
         onUnexpectedExit: @escaping @Sendable (Int32) -> Void
-    ) throws {
-        stop()
-        cleanupStaleProcess()
+    ) async throws {
+        await stop()
+        await cleanupStaleProcess()
 
         let proc = Process()
         proc.executableURL = binaryURL
@@ -259,6 +230,7 @@ public actor MihomoProcessManager {
 
         let outPipe = Pipe()
         let errPipe = Pipe()
+        proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
@@ -306,27 +278,17 @@ public actor MihomoProcessManager {
     }
 
     /// Returns `true` only if **this exact managed `mihomo` PID** is listening on TCP `port`.
-    public func isListening(on port: Int) -> Bool {
+    public func isListening(on port: Int) async -> Bool {
         guard let pid = activePID, kill(pid, 0) == 0 else { return false }
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        task.arguments = ["-nP", "-a", "-p", String(pid), "-iTCP:\(port)", "-sTCP:LISTEN"]
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = FileHandle.nullDevice
-        do {
-            try task.run()
-            task.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let output = String(data: data, encoding: .utf8) ?? ""
-            return output.contains("LISTEN")
-        } catch {
-            return false
-        }
+        let result = await AsyncProcessRunner.run(
+            executable: "/usr/sbin/lsof",
+            arguments: ["-nP", "-a", "-p", String(pid), "-iTCP:\(port)", "-sTCP:LISTEN"],
+            timeoutSeconds: 2.5
+        )
+        return result.stdout.contains("LISTEN")
     }
 
     private func handleTermination(pid: Int32, status: Int32, unexpected: Bool, callback: @escaping @Sendable (Int32) -> Void) {
-        // Ignore stale exit callbacks from a previously stopped/restarted process.
         guard self.activePID == pid else { return }
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
@@ -341,7 +303,7 @@ public actor MihomoProcessManager {
         }
     }
 
-    public func stop() {
+    public func stop() async {
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
 
@@ -351,7 +313,7 @@ public actor MihomoProcessManager {
             proc.terminate()
             let deadline = Date().addingTimeInterval(1.5)
             while proc.isRunning && Date() < deadline {
-                usleep(50_000)
+                try? await Task.sleep(for: .milliseconds(50))
             }
             if proc.isRunning {
                 kill(pid, SIGKILL)
@@ -375,7 +337,7 @@ public actor MihomoProcessManager {
               pid > 0 else {
             return
         }
-        if kill(pid, 0) == 0 && processNameContainsMihomo(pid: pid) {
+        if kill(pid, 0) == 0 && processNameContainsMihomoSync(pid: pid) {
             kill(pid, SIGTERM)
             for _ in 0..<10 {
                 if kill(pid, 0) != 0 { break }
