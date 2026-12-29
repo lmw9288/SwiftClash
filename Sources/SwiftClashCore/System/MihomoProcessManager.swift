@@ -31,6 +31,7 @@ public actor MihomoProcessManager {
     public private(set) var activePort: Int?
     public private(set) var activeSecret: String?
     public private(set) var activePID: Int32?
+    public private(set) var lastStartupError: String?
     public private(set) var isRunning: Bool = false
 
     public init(pidFileURL: URL) {
@@ -112,6 +113,10 @@ public actor MihomoProcessManager {
 
         var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
         let polled = Darwin.poll(&pfd, 1, 80)
+        if polled == 0 {
+            // Loopback EINPROGRESS that didn't immediately ECONNREFUSED indicates a full/busy listener backlog.
+            return true
+        }
         guard polled > 0 else {
             return false
         }
@@ -218,11 +223,34 @@ public actor MihomoProcessManager {
         configURL: URL,
         port: Int,
         secret: String,
+        logFileURL: URL? = nil,
         onLogLine: @escaping @Sendable (String) -> Void,
         onUnexpectedExit: @escaping @Sendable (Int32) -> Void
     ) async throws {
         await stop()
         await cleanupStaleProcess()
+        lastStartupError = nil
+
+        let logHandle: FileHandle?
+        if let logFileURL {
+            FileManager.default.createFile(atPath: logFileURL.path, contents: nil)
+            logHandle = try? FileHandle(forWritingTo: logFileURL)
+        } else {
+            logHandle = nil
+        }
+        let logLock = NSLock()
+        let writeLine: @Sendable (String) -> Void = { [weak self] line in
+            if let logHandle, let data = (line + "\n").data(using: .utf8) {
+                logLock.lock()
+                try? logHandle.write(contentsOf: data)
+                logLock.unlock()
+            }
+            let lower = line.lowercased()
+            if lower.contains("level=error") || lower.contains("server error") || lower.contains("bind:") || lower.contains("address already in use") {
+                Task { await self?.recordStartupError(line) }
+            }
+            onLogLine(line)
+        }
 
         let proc = Process()
         proc.executableURL = binaryURL
@@ -238,18 +266,21 @@ public actor MihomoProcessManager {
             let data = handle.availableData
             guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
             for line in text.split(separator: "\n") {
-                onLogLine(String(line))
+                writeLine(String(line))
             }
         }
         errPipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
             for line in text.split(separator: "\n") {
-                onLogLine(String(line))
+                writeLine(String(line))
             }
         }
 
         proc.terminationHandler = { [weak self] terminated in
+            logLock.lock()
+            try? logHandle?.close()
+            logLock.unlock()
             let terminatedPID = terminated.processIdentifier
             let status = terminated.terminationStatus
             let wasUnexpected = status != 0 && status != 15 && status != 9
@@ -263,6 +294,7 @@ public actor MihomoProcessManager {
         } catch {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
+            try? logHandle?.close()
             throw MihomoProcessError.launchFailed(error.localizedDescription)
         }
 
@@ -275,6 +307,10 @@ public actor MihomoProcessManager {
         self.isRunning = true
 
         try? String(proc.processIdentifier).write(to: pidFileURL, atomically: true, encoding: .utf8)
+    }
+
+    private func recordStartupError(_ line: String) {
+        self.lastStartupError = line
     }
 
     /// Returns `true` only if **this exact managed `mihomo` PID** is listening on TCP `port`.

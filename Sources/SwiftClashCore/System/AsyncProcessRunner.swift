@@ -15,13 +15,32 @@ public struct ProcessResult: Sendable {
     }
 }
 
-private final class ProcessOutputBuffer: @unchecked Sendable {
+private final class ProcessStateBox: @unchecked Sendable {
     private let lock = NSLock()
     private var stdoutData = Data()
     private var stderrData = Data()
-    private var finished = false
+    private var exitCode: Int32 = -1
     private var didTimeout = false
+    private var resumed = false
     private var timeoutWorkItem: DispatchWorkItem?
+
+    func setStdout(_ data: Data) {
+        lock.lock()
+        stdoutData = data
+        lock.unlock()
+    }
+
+    func setStderr(_ data: Data) {
+        lock.lock()
+        stderrData = data
+        lock.unlock()
+    }
+
+    func setExitCode(_ code: Int32) {
+        lock.lock()
+        exitCode = code
+        lock.unlock()
+    }
 
     func setTimeout(_ item: DispatchWorkItem) {
         lock.lock()
@@ -37,39 +56,31 @@ private final class ProcessOutputBuffer: @unchecked Sendable {
         item?.cancel()
     }
 
-    func appendStdout(_ chunk: Data) {
-        lock.lock()
-        stdoutData.append(chunk)
-        lock.unlock()
-    }
-
-    func appendStderr(_ chunk: Data) {
-        lock.lock()
-        stderrData.append(chunk)
-        lock.unlock()
-    }
-
     func markTimedOut() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if finished { return false }
+        if resumed { return false }
         didTimeout = true
         return true
     }
 
-    func tryFinish() -> (stdout: String, stderr: String, timedOut: Bool)? {
+    func buildResultOnce() -> ProcessResult? {
         lock.lock()
         defer { lock.unlock() }
-        if finished { return nil }
-        finished = true
-        let out = String(data: stdoutData, encoding: .utf8) ?? ""
-        let err = String(data: stderrData, encoding: .utf8) ?? ""
-        return (out, err, didTimeout)
+        if resumed { return nil }
+        resumed = true
+        return ProcessResult(
+            exitCode: didTimeout ? -1 : exitCode,
+            stdout: String(data: stdoutData, encoding: .utf8) ?? "",
+            stderr: String(data: stderrData, encoding: .utf8) ?? "",
+            timedOut: didTimeout
+        )
     }
 }
 
-/// Runs short-lived system commands without blocking Swift Concurrency's cooperative thread pool,
-/// draining stdout/stderr asynchronously to prevent pipe deadlocks and enforcing hard timeouts.
+/// Runs short-lived system commands without blocking Swift Concurrency's cooperative thread pool.
+/// Uses dedicated pipe-draining reads synchronized via `DispatchGroup` to eliminate both
+/// 64KB pipe deadlocks and `readabilityHandler` vs `readDataToEndOfFile()` races.
 public enum AsyncProcessRunner {
     private static let runnerQueue = DispatchQueue(
         label: "com.swiftclash.process-runner",
@@ -103,27 +114,11 @@ public enum AsyncProcessRunner {
                     proc.standardInput = FileHandle.nullDevice
                 }
 
-                let buffer = ProcessOutputBuffer()
-
-                outPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty {
-                        handle.readabilityHandler = nil
-                    } else {
-                        buffer.appendStdout(data)
-                    }
-                }
-                errPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty {
-                        handle.readabilityHandler = nil
-                    } else {
-                        buffer.appendStderr(data)
-                    }
-                }
+                let box = ProcessStateBox()
+                let group = DispatchGroup()
 
                 let timeoutItem = DispatchWorkItem {
-                    guard buffer.markTimedOut() else { return }
+                    guard box.markTimedOut() else { return }
                     if proc.isRunning {
                         let pid = proc.processIdentifier
                         proc.terminate()
@@ -134,52 +129,57 @@ public enum AsyncProcessRunner {
                         }
                     }
                 }
+                box.setTimeout(timeoutItem)
 
-                buffer.setTimeout(timeoutItem)
-
+                group.enter()
                 proc.terminationHandler = { terminated in
-                    buffer.cancelTimeout()
-                    outPipe.fileHandleForReading.readabilityHandler = nil
-                    errPipe.fileHandleForReading.readabilityHandler = nil
-
-                    let remainingOut = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    if !remainingOut.isEmpty {
-                        buffer.appendStdout(remainingOut)
-                    }
-                    let remainingErr = errPipe.fileHandleForReading.readDataToEndOfFile()
-                    if !remainingErr.isEmpty {
-                        buffer.appendStderr(remainingErr)
-                    }
-
-                    guard let snapshot = buffer.tryFinish() else { return }
-                    continuation.resume(returning: ProcessResult(
-                        exitCode: terminated.terminationStatus,
-                        stdout: snapshot.stdout,
-                        stderr: snapshot.stderr,
-                        timedOut: snapshot.timedOut
-                    ))
+                    box.cancelTimeout()
+                    box.setExitCode(terminated.terminationStatus)
+                    group.leave()
                 }
 
                 do {
                     try proc.run()
-                    if let input, let inPipe {
-                        if let data = input.data(using: .utf8) {
-                            try? inPipe.fileHandleForWriting.write(contentsOf: data)
-                        }
-                        try? inPipe.fileHandleForWriting.close()
-                    }
-                    runnerQueue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
                 } catch {
-                    buffer.cancelTimeout()
-                    outPipe.fileHandleForReading.readabilityHandler = nil
-                    errPipe.fileHandleForReading.readabilityHandler = nil
-                    if buffer.tryFinish() != nil {
+                    box.cancelTimeout()
+                    group.leave()
+                    if let result = box.buildResultOnce() {
                         continuation.resume(returning: ProcessResult(
                             exitCode: -1,
                             stdout: "",
                             stderr: error.localizedDescription,
-                            timedOut: false
+                            timedOut: result.timedOut
                         ))
+                    }
+                    return
+                }
+
+                if let input, let inPipe {
+                    if let data = input.data(using: .utf8) {
+                        try? inPipe.fileHandleForWriting.write(contentsOf: data)
+                    }
+                    try? inPipe.fileHandleForWriting.close()
+                }
+
+                group.enter()
+                runnerQueue.async {
+                    let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                    box.setStdout(data)
+                    group.leave()
+                }
+
+                group.enter()
+                runnerQueue.async {
+                    let data = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    box.setStderr(data)
+                    group.leave()
+                }
+
+                runnerQueue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
+
+                group.notify(queue: runnerQueue) {
+                    if let result = box.buildResultOnce() {
+                        continuation.resume(returning: result)
                     }
                 }
             }
@@ -211,71 +211,53 @@ public enum AsyncProcessRunner {
             proc.standardInput = FileHandle.nullDevice
         }
 
-        let sema = DispatchSemaphore(value: 0)
-        let buffer = ProcessOutputBuffer()
+        let box = ProcessStateBox()
+        let group = DispatchGroup()
 
-        outPipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if data.isEmpty {
-                handle.readabilityHandler = nil
-            } else {
-                buffer.appendStdout(data)
-            }
-        }
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if data.isEmpty {
-                handle.readabilityHandler = nil
-            } else {
-                buffer.appendStderr(data)
-            }
-        }
-
-        proc.terminationHandler = { _ in
-            sema.signal()
+        group.enter()
+        proc.terminationHandler = { terminated in
+            box.setExitCode(terminated.terminationStatus)
+            group.leave()
         }
 
         do {
             try proc.run()
-            if let input, let inPipe {
-                if let data = input.data(using: .utf8) {
-                    try? inPipe.fileHandleForWriting.write(contentsOf: data)
-                }
-                try? inPipe.fileHandleForWriting.close()
-            }
         } catch {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
+            group.leave()
             return ProcessResult(exitCode: -1, stdout: "", stderr: error.localizedDescription, timedOut: false)
         }
 
-        let waitResult = sema.wait(timeout: .now() + timeoutSeconds)
-        var timedOut = false
+        if let input, let inPipe {
+            if let data = input.data(using: .utf8) {
+                try? inPipe.fileHandleForWriting.write(contentsOf: data)
+            }
+            try? inPipe.fileHandleForWriting.close()
+        }
+
+        group.enter()
+        runnerQueue.async {
+            box.setStdout(outPipe.fileHandleForReading.readDataToEndOfFile())
+            group.leave()
+        }
+
+        group.enter()
+        runnerQueue.async {
+            box.setStderr(errPipe.fileHandleForReading.readDataToEndOfFile())
+            group.leave()
+        }
+
+        let waitResult = group.wait(timeout: .now() + timeoutSeconds)
         if waitResult == .timedOut {
-            timedOut = true
+            _ = box.markTimedOut()
             let pid = proc.processIdentifier
             if proc.isRunning {
                 proc.terminate()
-                _ = sema.wait(timeout: .now() + 0.2)
-            }
-            if proc.isRunning {
-                kill(pid, SIGKILL)
+                if group.wait(timeout: .now() + 0.2) == .timedOut, proc.isRunning {
+                    kill(pid, SIGKILL)
+                }
             }
         }
 
-        outPipe.fileHandleForReading.readabilityHandler = nil
-        errPipe.fileHandleForReading.readabilityHandler = nil
-        let remainingOut = outPipe.fileHandleForReading.readDataToEndOfFile()
-        if !remainingOut.isEmpty { buffer.appendStdout(remainingOut) }
-        let remainingErr = errPipe.fileHandleForReading.readDataToEndOfFile()
-        if !remainingErr.isEmpty { buffer.appendStderr(remainingErr) }
-
-        let snapshot = buffer.tryFinish() ?? ("", "", timedOut)
-        return ProcessResult(
-            exitCode: timedOut ? -1 : proc.terminationStatus,
-            stdout: snapshot.stdout,
-            stderr: snapshot.stderr,
-            timedOut: timedOut
-        )
+        return box.buildResultOnce() ?? ProcessResult(exitCode: -1, stdout: "", stderr: "", timedOut: true)
     }
 }

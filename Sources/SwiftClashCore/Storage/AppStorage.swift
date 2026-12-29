@@ -27,6 +27,10 @@ public struct AppStorage: Sendable {
         baseDirectory.appendingPathComponent("mihomo.pid", isDirectory: false)
     }
 
+    public var mihomoLogURL: URL {
+        baseDirectory.appendingPathComponent("mihomo.log", isDirectory: false)
+    }
+
     public var installedMihomoURL: URL {
         binDirectory.appendingPathComponent("mihomo", isDirectory: false)
     }

@@ -80,6 +80,7 @@ public final class AppState {
     private var toastClearTask: Task<Void, Never>?
     private var pendingCrashProxyCleanup = false
     private var lastConnectionsUpdate = Date.distantPast
+    private var isLogStreamActive = false
     private var isShuttingDown = false
     private let maxLogCount = 1000
 
@@ -256,9 +257,11 @@ public final class AppState {
                 configURL: storage.runtimeConfigURL,
                 port: port,
                 secret: secret,
+                logFileURL: storage.mihomoLogURL,
                 onLogLine: { [weak self] line in
                     Task { @MainActor in
-                        self?.appendLocalLog(level: "info", message: line)
+                        guard let self, !self.isLogStreamActive else { return }
+                        self.appendLocalLog(level: "info", message: line)
                     }
                 },
                 onUnexpectedExit: { [weak self] status in
@@ -302,17 +305,35 @@ public final class AppState {
             appendLocalLog(level: "info", message: "Mihomo \(version.version) 启动成功 (代理端口 \(settings.mixedPort), 控制 127.0.0.1:\(port))")
 
             // Verify **our own** Mihomo PID actually bound the proxy port.
+            // If transiently held while another proxy finishes releasing the port, retry PATCH /configs.
             var listening = false
-            for _ in 0..<10 {
+            for _ in 0..<5 {
                 if await processManager.isListening(on: settings.mixedPort) {
                     listening = true
                     break
                 }
-                try? await Task.sleep(for: .milliseconds(100))
+                try? await Task.sleep(for: .milliseconds(150))
             }
 
             if !listening {
-                let portErr = "SwiftClash 的 Mihomo 未能监听代理端口 \(settings.mixedPort)，请在「日志」中查看原因"
+                for _ in 0..<3 {
+                    try? await apiClient.patchMixedPort(settings.mixedPort)
+                    try? await Task.sleep(for: .milliseconds(600))
+                    if await processManager.isListening(on: settings.mixedPort) {
+                        listening = true
+                        break
+                    }
+                }
+            }
+
+            if !listening {
+                let detail = await processManager.lastStartupError
+                let portErr: String
+                if let detail, !detail.isEmpty {
+                    portErr = "SwiftClash 的 Mihomo 未能监听端口 \(settings.mixedPort): \(detail)"
+                } else {
+                    portErr = "SwiftClash 的 Mihomo 未能监听代理端口 \(settings.mixedPort)，请查看 \(storage.mihomoLogURL.path)"
+                }
                 errorBanner = portErr
                 appendLocalLog(level: "error", message: portErr)
             } else if settings.systemProxyEnabled {
@@ -1085,6 +1106,7 @@ public final class AppState {
         }
 
         let logLevel = settings.logLevel == .silent ? .error : settings.logLevel
+        isLogStreamActive = true
         let logsTask = Task { [weak self] in
             let stream = await client.logsStream(level: logLevel)
             for await entry in stream {
@@ -1092,12 +1114,14 @@ public final class AppState {
                 guard let self, !self.isLogsPaused else { continue }
                 self.appendLog(entry)
             }
+            self?.isLogStreamActive = false
         }
 
         streamTasks = [trafficTask, connectionsTask, logsTask]
     }
 
     private func stopStreams() {
+        isLogStreamActive = false
         for task in streamTasks {
             task.cancel()
         }

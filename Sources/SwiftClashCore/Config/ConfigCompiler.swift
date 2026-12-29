@@ -97,6 +97,13 @@ public enum ConfigCompiler {
             }
         }
 
+        // 3b. Inject default TLS/HTTP sniffer matching Clash Verge if not defined,
+        //     so pure-IP / gRPC / TLS connections accurately match domain rules.
+        let hasSniffer = sections.contains { $0.key == "sniffer" }
+        if !hasSniffer {
+            sections.append(CompiledSection(key: "sniffer", lines: defaultSnifferLines()))
+        }
+
         // 4. Prepend enabled custom rules (plus override `prepend-rules`) to the top of `rules:`.
         let enabledRules = customRules
             .filter { rule in
@@ -362,6 +369,25 @@ public enum ConfigCompiler {
         }
         let trimmed = rest.trimmingCharacters(in: .whitespaces)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func defaultSnifferLines() -> [String] {
+        [
+            "sniffer:",
+            "  enable: true",
+            "  parse-pure-ip: true",
+            "  force-dns-mapping: true",
+            "  override-destination: false",
+            "  sniff:",
+            "    TLS:",
+            "      ports:",
+            "        - 443",
+            "        - 8443",
+            "    HTTP:",
+            "      ports:",
+            "        - 80",
+            "        - 8080-8880"
+        ]
     }
 
     private static func defaultDNSLines(mode: DnsMode) -> [String] {

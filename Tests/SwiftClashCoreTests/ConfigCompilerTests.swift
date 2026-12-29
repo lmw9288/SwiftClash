@@ -208,4 +208,27 @@ final class ConfigCompilerTests: XCTestCase {
         XCTAssertTrue(compiled.contains("    - AND,((PROCESS-NAME,app),(NETWORK,udp),(DST-PORT,443)),REJECT"))
         XCTAssertTrue(compiled.contains("    - DOMAIN-SUFFIX,example.org,Antigravity"))
     }
+
+    func testInjectsDefaultSnifferOnlyWhenAbsent() {
+        let withoutSniffer = ConfigCompiler.compile(
+            baseYAML: "proxies: []\nrules:\n  - MATCH,DIRECT\n",
+            customRules: [],
+            rawOverrideYAML: "",
+            settings: AppSettings(),
+            controllerPort: 19090,
+            controllerSecret: "sec"
+        )
+        XCTAssertTrue(withoutSniffer.contains("sniffer:\n  enable: true\n  parse-pure-ip: true"))
+
+        let withSniffer = ConfigCompiler.compile(
+            baseYAML: "proxies: []\nsniffer:\n  enable: false\nrules:\n  - MATCH,DIRECT\n",
+            customRules: [],
+            rawOverrideYAML: "",
+            settings: AppSettings(),
+            controllerPort: 19090,
+            controllerSecret: "sec"
+        )
+        XCTAssertEqual(withSniffer.components(separatedBy: "\nsniffer:").count - 1, 1)
+        XCTAssertTrue(withSniffer.contains("sniffer:\n  enable: false"))
+    }
 }

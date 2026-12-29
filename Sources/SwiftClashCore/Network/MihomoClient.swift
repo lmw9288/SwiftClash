@@ -193,6 +193,12 @@ public actor MihomoClient {
         _ = try await send(authorizedRequest(url: url, method: "PATCH", body: payload))
     }
 
+    public func patchMixedPort(_ port: Int) async throws {
+        let url = try makeHTTPURL(path: "/configs")
+        let payload = try JSONSerialization.data(withJSONObject: ["mixed-port": port])
+        _ = try await send(authorizedRequest(url: url, method: "PATCH", body: payload))
+    }
+
     public func reloadConfig(path: String) async throws {
         let url = try makeHTTPURL(
             path: "/configs",

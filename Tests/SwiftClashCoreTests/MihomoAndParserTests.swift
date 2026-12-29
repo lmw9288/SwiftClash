@@ -138,7 +138,7 @@ final class MihomoAndParserTests: XCTestCase {
             }
         }
         XCTAssertEqual(bindResult, 0)
-        XCTAssertEqual(Darwin.listen(fd, 1), 0)
+        XCTAssertEqual(Darwin.listen(fd, 16), 0)
 
         var boundAddr = sockaddr_in()
         var len = socklen_t(MemoryLayout<sockaddr_in>.size)
