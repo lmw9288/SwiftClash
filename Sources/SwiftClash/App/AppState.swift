@@ -318,11 +318,11 @@ public final class AppState {
                 try? await Task.sleep(for: .milliseconds(150))
             }
 
-            if !listening {
-                for _ in 0..<3 {
-                    try? await apiClient.patchMixedPort(settings.mixedPort)
-                    try? await Task.sleep(for: .milliseconds(600))
-                    if await processManager.isListening(on: settings.mixedPort) {
+            if !listening && MihomoProcessManager.canBindLoopback(targetPort) {
+                for _ in 0..<2 {
+                    try? await apiClient.patchMixedPort(targetPort)
+                    try? await Task.sleep(for: .milliseconds(400))
+                    if await processManager.isListening(on: targetPort) {
                         listening = true
                         break
                     }
@@ -331,48 +331,59 @@ public final class AppState {
 
             if !listening {
                 if MihomoProcessManager.isLocalPortAvailable(targetPort) {
-                    let waitMsg = "端口 \(targetPort) 正等待系统释放旧代理的 TIME_WAIT 连接（最多约 30 秒），释放后将自动绑定并开启系统代理..."
+                    let waitMsg = "端口 \(targetPort) 正等待 macOS 释放旧代理（root）的残留连接（约 60 秒），释放后将自动绑定并开启系统代理..."
                     errorBanner = waitMsg
                     appendLocalLog(level: "warning", message: waitMsg)
                     portBindRetryTask?.cancel()
                     portBindRetryTask = Task { [weak self] in
-                        for _ in 0..<35 {
-                            try? await Task.sleep(for: .milliseconds(850))
+                        for elapsed in 1...105 {
+                            try? await Task.sleep(for: .seconds(1))
                             guard !Task.isCancelled, let self, !self.isShuttingDown,
                                   self.settings.mixedPort == targetPort,
                                   self.client != nil else {
                                 return
                             }
-                            try? await apiClient.patchMixedPort(targetPort)
-                            try? await Task.sleep(for: .milliseconds(150))
-                            guard !Task.isCancelled, !self.isShuttingDown,
-                                  self.settings.mixedPort == targetPort else {
-                                return
-                            }
-                            if await self.processManager.isListening(on: targetPort) {
-                                self.errorBanner = nil
-                                self.coreStatus = .running(proxyPort: targetPort, controllerPort: port)
-                                self.appendLocalLog(level: "info", message: "端口 \(targetPort) 已释放并成功绑定")
-                                if self.settings.systemProxyEnabled {
-                                    do {
-                                        try await self.systemProxyManager.enable(
-                                            port: targetPort,
-                                            bypassDomains: self.settings.bypassDomains
-                                        )
-                                        self.liveSystemProxyStatus = await self.systemProxyManager.currentStatus()
-                                        self.persistState(proxyOwnedByUs: true)
-                                        self.showToast("端口 \(targetPort) 已绑定并开启系统代理")
-                                    } catch {
-                                        self.settings.systemProxyEnabled = false
-                                        self.persistState(proxyOwnedByUs: false)
-                                        self.errorBanner = error.localizedDescription
-                                    }
-                                } else {
-                                    self.showToast("端口 \(targetPort) 已成功绑定")
-                                }
-                                self.onStatusBarNeedsUpdate?()
+                            if !MihomoProcessManager.isLocalPortAvailable(targetPort) {
+                                let reclaimedMsg = "端口 \(targetPort) 已被其他程序重新占用，已停止等待"
+                                self.errorBanner = reclaimedMsg
+                                self.appendLocalLog(level: "error", message: reclaimedMsg)
                                 self.portBindRetryTask = nil
                                 return
+                            }
+                            if MihomoProcessManager.canBindLoopback(targetPort) {
+                                try? await apiClient.patchMixedPort(targetPort)
+                                try? await Task.sleep(for: .milliseconds(250))
+                                guard !Task.isCancelled, !self.isShuttingDown,
+                                      self.settings.mixedPort == targetPort else {
+                                    return
+                                }
+                                if await self.processManager.isListening(on: targetPort) {
+                                    self.errorBanner = nil
+                                    self.coreStatus = .running(proxyPort: targetPort, controllerPort: port)
+                                    self.appendLocalLog(level: "info", message: "端口 \(targetPort) 已释放并成功绑定（等待 \(elapsed)s）")
+                                    if self.settings.systemProxyEnabled {
+                                        do {
+                                            try await self.systemProxyManager.enable(
+                                                port: targetPort,
+                                                bypassDomains: self.settings.bypassDomains
+                                            )
+                                            self.liveSystemProxyStatus = await self.systemProxyManager.currentStatus()
+                                            self.persistState(proxyOwnedByUs: true)
+                                            self.showToast("端口 \(targetPort) 已绑定并开启系统代理")
+                                        } catch {
+                                            self.settings.systemProxyEnabled = false
+                                            self.persistState(proxyOwnedByUs: false)
+                                            self.errorBanner = error.localizedDescription
+                                        }
+                                    } else {
+                                        self.showToast("端口 \(targetPort) 已成功绑定")
+                                    }
+                                    self.onStatusBarNeedsUpdate?()
+                                    self.portBindRetryTask = nil
+                                    return
+                                }
+                            } else {
+                                self.errorBanner = "端口 \(targetPort) 正等待 macOS 释放旧代理（root）的残留连接（约 60 秒，已等待 \(elapsed)s），释放后将自动绑定并开启系统代理..."
                             }
                         }
 

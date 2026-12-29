@@ -83,6 +83,32 @@ public actor MihomoProcessManager {
         return !hasActiveTCPListener(address: "127.0.0.1", port: port)
     }
 
+    /// Returns `true` if the current UID can actually `bind()` `127.0.0.1:<port>` with `SO_REUSEADDR`
+    /// (matching Go's `net.Listen` inside `mihomo`). Returns `false` when root-owned `FIN_WAIT_2` /
+    /// `TIME_WAIT` PCBs linger on XNU after a privileged proxy exits.
+    public static func canBindLoopback(_ port: Int) -> Bool {
+        guard (1...65535).contains(port) else { return false }
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        var reuse: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port)).bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let bindResult = withUnsafePointer(to: &addr) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return bindResult == 0
+    }
+
     private static func hasActiveTCPListener(address: String, port: Int) -> Bool {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }

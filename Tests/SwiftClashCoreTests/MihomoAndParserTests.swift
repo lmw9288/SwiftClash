@@ -150,9 +150,11 @@ final class MihomoAndParserTests: XCTestCase {
         let occupiedPort = Int(UInt16(bigEndian: boundAddr.sin_port))
 
         XCTAssertFalse(MihomoProcessManager.isLocalPortAvailable(occupiedPort))
+        XCTAssertFalse(MihomoProcessManager.canBindLoopback(occupiedPort))
         let resolved = MihomoProcessManager.resolveAvailableProxyPort(preferred: occupiedPort)
         XCTAssertNotEqual(resolved, occupiedPort)
         XCTAssertTrue(MihomoProcessManager.isLocalPortAvailable(resolved))
+        XCTAssertTrue(MihomoProcessManager.canBindLoopback(resolved))
     }
 
     func testParseScutilProxyOutput() {
