@@ -127,6 +127,8 @@ public struct AppStorage: Sendable {
         candidates.append(installedMihomoURL.path)
         candidates.append("/opt/homebrew/bin/mihomo")
         candidates.append("/usr/local/bin/mihomo")
+        candidates.append("/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo")
+        candidates.append("/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo-alpha")
 
         for path in candidates {
             if fm.isExecutableFile(atPath: path) {
@@ -134,5 +136,31 @@ public struct AppStorage: Sendable {
             }
         }
         return nil
+    }
+
+    /// Seeds GeoIP/GeoSite databases into `baseDirectory` from bundled resources or
+    /// an existing Clash Verge installation when missing (never overwrites existing files).
+    public func seedGeoDatabasesIfMissing() {
+        let fm = FileManager.default
+        try? ensureDirectories()
+
+        let fileNames = ["Country.mmdb", "geoip.dat", "geosite.dat", "ASN.mmdb"]
+        var sourceDirs: [URL] = []
+        if let resourceURL = Bundle.main.resourceURL {
+            sourceDirs.append(resourceURL)
+        }
+        sourceDirs.append(URL(fileURLWithPath: "/Applications/Clash Verge.app/Contents/Resources/resources", isDirectory: true))
+
+        for name in fileNames {
+            let dest = baseDirectory.appendingPathComponent(name, isDirectory: false)
+            guard !fm.fileExists(atPath: dest.path) else { continue }
+            for dir in sourceDirs {
+                let candidate = dir.appendingPathComponent(name, isDirectory: false)
+                if fm.fileExists(atPath: candidate.path) {
+                    try? fm.copyItem(at: candidate, to: dest)
+                    break
+                }
+            }
+        }
     }
 }

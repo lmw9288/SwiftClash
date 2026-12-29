@@ -33,13 +33,7 @@ struct ProxiesView: View {
             Divider()
 
             if state.orderedGroupNames.isEmpty {
-                ContentUnavailableView(
-                    "暂无可用节点",
-                    systemImage: "globe.slash",
-                    description: Text(state.coreStatus == .missingBinary
-                        ? "请先在「设置」中下载或选择 mihomo 内核。"
-                        : "请先在「订阅」中添加 Clash 配置并启动内核。")
-                )
+                emptyStateView
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
@@ -51,6 +45,61 @@ struct ProxiesView: View {
                     }
                     .padding(14)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var emptyStateView: some View {
+        switch state.coreStatus {
+        case .missingBinary:
+            ContentUnavailableView {
+                Label("尚未找到 mihomo 内核", systemImage: "shippingbox")
+            } description: {
+                Text("订阅已保存，安装或指定 mihomo 内核后即可加载节点。")
+            } actions: {
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await state.installMihomoFromGitHub() }
+                    } label: {
+                        if state.isDownloadingCore {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("一键下载最新 mihomo")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(state.isDownloadingCore)
+
+                    Button("打开设置") {
+                        state.selectedTab = .settings
+                    }
+                }
+            }
+        case .starting:
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("正在启动内核并加载节点...")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .running:
+            ContentUnavailableView(
+                "暂无策略组",
+                systemImage: "globe.slash",
+                description: Text("请先在「订阅」中添加或刷新 Clash 配置。")
+            )
+        case .stopped, .error:
+            ContentUnavailableView {
+                Label("内核未运行", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(state.coreStatus.displayText)
+            } actions: {
+                Button("重新启动内核") {
+                    Task { await state.restartCore() }
+                }
+                .buttonStyle(.borderedProminent)
             }
         }
     }

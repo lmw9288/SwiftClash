@@ -178,6 +178,7 @@ public final class AppState {
     }
 
     public func startCore() async {
+        storage.seedGeoDatabasesIfMissing()
         guard let binaryURL = storage.locateMihomoBinary(customPath: settings.customMihomoPath) else {
             coreStatus = .missingBinary
             binaryPath = nil
@@ -233,14 +234,17 @@ public final class AppState {
             let apiClient = MihomoClient(port: port, secret: secret)
             self.client = apiClient
 
-            // Wait briefly for controller HTTP socket to become ready.
+            // Wait for controller HTTP socket to become ready (up to 12s for rule-providers/geo loading).
             var version: MihomoVersion?
-            for _ in 0..<25 {
+            for _ in 0..<80 {
                 if let v = try? await apiClient.fetchVersion() {
                     version = v
                     break
                 }
-                try? await Task.sleep(for: .milliseconds(120))
+                if await !processManager.isRunning {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(150))
             }
 
             guard let version else {
@@ -330,6 +334,7 @@ public final class AppState {
         persistState()
         guard let binaryURL = storage.locateMihomoBinary(customPath: settings.customMihomoPath) else {
             coreStatus = .missingBinary
+            errorBanner = "未找到 mihomo 内核，请在「设置」中下载或选择内核文件"
             return
         }
         guard let port = await processManager.activePort,
