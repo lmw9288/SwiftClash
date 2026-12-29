@@ -117,6 +117,7 @@ public final class AppState {
     public var connectionRouteFilterRaw: String = "all"
     public var connectionSortModeRaw: String = "newest"
 
+    public var rulesSubTabRaw: String = "custom"
     public var ruleSearchText: String = ""
     public var customRuleSearchText: String = ""
     public var ruleTestQuery: String = ""
@@ -135,6 +136,12 @@ public final class AppState {
     public var diagnosticResults: [DiagnosticCheckItem] = []
     public var showDiagnosticsSheet: Bool = false
 
+    // MARK: - Usage Tracking State
+    public var usageStore: UsageStore = UsageStore()
+    public var usageTimeRange: UsageTimeRange = .today
+    public var usageBreakdownTabRaw: String = "process"
+    public var usageSampleHistory: [MihomoTraffic] = []
+
     // MARK: - Dependencies
     public let storage = AppStorage()
     private let processManager: MihomoProcessManager
@@ -150,6 +157,8 @@ public final class AppState {
     private var exitIPRefreshTask: Task<Void, Never>?
     private var failoverTask: Task<Void, Never>?
     private var consecutiveFailoverMisses: Int = 0
+    private var usageTracker = UsageTracker()
+    private var lastUsageSaveDate = Date.distantPast
     private var toastClearTask: Task<Void, Never>?
     private var pendingCrashProxyCleanup = false
     private var lastConnectionsUpdate = Date.distantPast
@@ -195,6 +204,9 @@ public final class AppState {
         }
 
         self.binaryPath = storage.locateMihomoBinary(customPath: settings.customMihomoPath)?.path
+        let loadedUsage = storage.loadUsageStore()
+        self.usageStore = loadedUsage
+        self.usageTracker = UsageTracker(store: loadedUsage)
     }
 
     public func persistState(proxyOwnedByUs: Bool? = nil) {
@@ -722,6 +734,7 @@ public final class AppState {
         failoverTask?.cancel()
         failoverTask = nil
         consecutiveFailoverMisses = 0
+        saveUsageIfDue(force: true)
         stopStreams()
         if usingPrivilegedCore {
             try? await client?.disableListeners()
@@ -754,6 +767,7 @@ public final class AppState {
         exitIPRefreshTask = nil
         failoverTask?.cancel()
         failoverTask = nil
+        saveUsageIfDue(force: true)
         stopStreams()
         networkMonitor.stop()
         if settings.systemProxyEnabled {
@@ -1644,6 +1658,7 @@ public final class AppState {
         liveRuleProbeRule = ""
         liveRuleProbeChain = []
         liveRuleProbeFailed = false
+        rulesSubTabRaw = "tester"
         selectedTab = .rules
         if !RuleTester.normalizeHost(trimmedHost).isEmpty {
             let normalized = RuleTester.normalizeHost(trimmedHost)
@@ -2324,6 +2339,22 @@ public final class AppState {
         logs.removeAll()
     }
 
+    public func clearUsageStats() {
+        usageTracker.reset()
+        usageStore = usageTracker.store
+        saveUsageIfDue(force: true)
+        showToast("已清空流量统计")
+    }
+
+    private func saveUsageIfDue(force: Bool = false) {
+        let now = Date()
+        guard force || now.timeIntervalSince(lastUsageSaveDate) >= 30 else { return }
+        lastUsageSaveDate = now
+        var pruned = usageTracker.store
+        pruned.prune()
+        try? storage.saveUsageStore(pruned)
+    }
+
     public func showToast(_ message: String) {
         toastMessage = message
         toastClearTask?.cancel()
@@ -2350,6 +2381,10 @@ public final class AppState {
                 if self.trafficHistory.count > 24 {
                     self.trafficHistory.removeFirst(self.trafficHistory.count - 24)
                 }
+                self.usageSampleHistory.append(item)
+                if self.usageSampleHistory.count > 60 {
+                    self.usageSampleHistory.removeFirst(self.usageSampleHistory.count - 60)
+                }
                 if self.settings.showSpeedInMenuBar {
                     self.onStatusBarNeedsUpdate?()
                 }
@@ -2364,6 +2399,11 @@ public final class AppState {
                 self.totalUpload = snap.uploadTotal ?? 0
                 self.totalDownload = snap.downloadTotal ?? 0
                 self.coreMemory = snap.memory ?? 0
+
+                if self.usageTracker.ingest(snapshot: snap) {
+                    self.usageStore = self.usageTracker.store
+                    self.saveUsageIfDue()
+                }
 
                 // Throttle heavy connection-array updates when Connections tab isn't visible.
                 let now = Date()
