@@ -544,4 +544,12 @@ final class MihomoAndParserTests: XCTestCase {
         let loaded = storage.loadUsageStore()
         XCTAssertEqual(loaded, store)
     }
+
+    func testMihomoClientWebSocketSessionTimeouts() async {
+        let client = MihomoClient(port: 19090, secret: "test")
+        let resourceTimeout = await client.webSocketResourceTimeout
+        let requestTimeout = await client.webSocketRequestTimeout
+        XCTAssertEqual(resourceTimeout, 0)
+        XCTAssertGreaterThanOrEqual(requestTimeout, 3600)
+    }
 }

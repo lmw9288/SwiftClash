@@ -25,7 +25,16 @@ public actor MihomoClient {
     public let port: Int
     public let secret: String
     private let session: URLSession
+    private let wsSession: URLSession
     private let decoder: JSONDecoder
+
+    var webSocketResourceTimeout: TimeInterval {
+        wsSession.configuration.timeoutIntervalForResource
+    }
+
+    var webSocketRequestTimeout: TimeInterval {
+        wsSession.configuration.timeoutIntervalForRequest
+    }
 
     public init(host: String = "127.0.0.1", port: Int, secret: String) {
         self.host = host
@@ -34,7 +43,15 @@ public actor MihomoClient {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 30
+        config.connectionProxyDictionary = [:]
         self.session = URLSession(configuration: config)
+
+        let wsConfig = URLSessionConfiguration.ephemeral
+        wsConfig.timeoutIntervalForRequest = 60 * 60 * 24
+        wsConfig.timeoutIntervalForResource = 0
+        wsConfig.connectionProxyDictionary = [:]
+        self.wsSession = URLSession(configuration: wsConfig)
+
         self.decoder = JSONDecoder()
     }
 
@@ -278,44 +295,59 @@ public actor MihomoClient {
         queryItems: [URLQueryItem]
     ) -> AsyncStream<T> {
         AsyncStream { continuation in
+            let wsBox = WebSocketTaskBox()
             let task = Task {
                 guard let url = try? self.makeWSURL(path: path, queryItems: queryItems) else {
                     continuation.finish()
                     return
                 }
                 let req = self.authorizedRequest(url: url)
-                let wsTask = self.session.webSocketTask(with: req)
-                wsTask.resume()
-
-                continuation.onTermination = { @Sendable _ in
-                    wsTask.cancel(with: .goingAway, reason: nil)
-                }
+                var backoffMs: Int = 500
 
                 while !Task.isCancelled {
-                    do {
-                        let message = try await wsTask.receive()
-                        let data: Data
-                        switch message {
-                        case .string(let text):
-                            data = Data(text.utf8)
-                        case .data(let raw):
-                            data = raw
-                        @unknown default:
-                            continue
+                    let wsTask = self.wsSession.webSocketTask(with: req)
+                    wsTask.maximumMessageSize = 16 * 1024 * 1024
+                    wsBox.set(wsTask)
+                    wsTask.resume()
+
+                    await withTaskCancellationHandler {
+                        while !Task.isCancelled {
+                            do {
+                                let message = try await wsTask.receive()
+                                backoffMs = 500
+                                let data: Data
+                                switch message {
+                                case .string(let text):
+                                    data = Data(text.utf8)
+                                case .data(let raw):
+                                    data = raw
+                                @unknown default:
+                                    continue
+                                }
+                                if let decoded = try? JSONDecoder().decode(T.self, from: data) {
+                                    continuation.yield(decoded)
+                                }
+                            } catch {
+                                break
+                            }
                         }
-                        if let decoded = try? JSONDecoder().decode(T.self, from: data) {
-                            continuation.yield(decoded)
-                        }
-                    } catch {
-                        break
+                    } onCancel: {
+                        wsTask.cancel(with: .goingAway, reason: nil)
                     }
+
+                    wsTask.cancel(with: .normalClosure, reason: nil)
+                    wsBox.clear(ifMatching: wsTask)
+
+                    guard !Task.isCancelled else { break }
+                    try? await Task.sleep(for: .milliseconds(backoffMs))
+                    backoffMs = min(3000, backoffMs * 2)
                 }
 
-                wsTask.cancel(with: .normalClosure, reason: nil)
                 continuation.finish()
             }
 
             continuation.onTermination = { @Sendable _ in
+                wsBox.cancelCurrent()
                 task.cancel()
             }
         }
@@ -327,5 +359,32 @@ public actor MihomoClient {
         } catch {
             throw MihomoClientError.decodingError(error.localizedDescription)
         }
+    }
+}
+
+private final class WebSocketTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: URLSessionWebSocketTask?
+
+    func set(_ task: URLSessionWebSocketTask) {
+        lock.lock()
+        current = task
+        lock.unlock()
+    }
+
+    func clear(ifMatching task: URLSessionWebSocketTask) {
+        lock.lock()
+        if current === task {
+            current = nil
+        }
+        lock.unlock()
+    }
+
+    func cancelCurrent() {
+        lock.lock()
+        let task = current
+        current = nil
+        lock.unlock()
+        task?.cancel(with: .goingAway, reason: nil)
     }
 }
