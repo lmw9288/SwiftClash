@@ -201,6 +201,33 @@ struct MainWindowView: View {
                 }
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(.secondary)
+
+                HStack(spacing: 5) {
+                    if let ip = state.exitIP {
+                        Text(ip.displaySummary)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("出口 IP 未查询")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer(minLength: 4)
+                    Button {
+                        Task { await state.checkExitIP() }
+                    } label: {
+                        if state.isCheckingExitIP {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "location.circle")
+                                .font(.caption2)
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(state.isCheckingExitIP)
+                    .help("查询当前代理出口 IP (⌘⇧I)")
+                }
             }
         }
         .padding(.horizontal, 12)

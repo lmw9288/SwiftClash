@@ -125,6 +125,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
+        // Navigate Menu (Cmd+1~6 tab switching + quick actions)
+        let navMenuItem = NSMenuItem()
+        let navMenu = NSMenu(title: "前往")
+        let tabs: [(DashboardTab, String)] = [
+            (.proxies, "1"),
+            (.connections, "2"),
+            (.rules, "3"),
+            (.profiles, "4"),
+            (.logs, "5"),
+            (.settings, "6")
+        ]
+        for (tab, key) in tabs {
+            let item = NSMenuItem(title: tab.title, action: #selector(switchTabFromMenu(_:)), keyEquivalent: key)
+            item.target = self
+            item.representedObject = tab.rawValue
+            navMenu.addItem(item)
+        }
+        navMenu.addItem(.separator())
+        let toggleProxyItem = NSMenuItem(title: "切换系统代理", action: #selector(toggleSystemProxyFromMenu), keyEquivalent: "p")
+        toggleProxyItem.keyEquivalentModifierMask = [.command, .shift]
+        toggleProxyItem.target = self
+        navMenu.addItem(toggleProxyItem)
+        let testAllItem = NSMenuItem(title: "全部节点测速", action: #selector(testAllDelaysFromMenu), keyEquivalent: "t")
+        testAllItem.keyEquivalentModifierMask = [.command, .shift]
+        testAllItem.target = self
+        navMenu.addItem(testAllItem)
+        let exitIPItem = NSMenuItem(title: "查询当前出口 IP", action: #selector(checkExitIPFromMenu), keyEquivalent: "i")
+        exitIPItem.keyEquivalentModifierMask = [.command, .shift]
+        exitIPItem.target = self
+        navMenu.addItem(exitIPItem)
+        navMenuItem.submenu = navMenu
+        mainMenu.addItem(navMenuItem)
+
         NSApp.mainMenu = mainMenu
     }
 
@@ -285,6 +318,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appState.setShowSpeedInMenuBar(!appState.settings.showSpeedInMenuBar)
     }
 
+    @objc private func switchTabFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let tab = DashboardTab(rawValue: raw) else { return }
+        openMainWindow(tab: tab)
+    }
+
+    @objc private func testAllDelaysFromMenu() {
+        Task { await appState.testAllGroupsDelay() }
+    }
+
+    @objc private func checkExitIPFromMenu() {
+        Task { await appState.checkExitIP() }
+    }
+
     @objc private func copyTerminalProxyFromMenu() {
         appState.copyTerminalProxyCommand()
     }
@@ -327,6 +373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.setContentSize(NSSize(width: 980, height: 640))
         window.minSize = NSSize(width: 780, height: 500)
         window.center()
+        window.setFrameAutosaveName("SwiftClashMainWindow")
         window.delegate = self
         window.isReleasedWhenClosed = false
 

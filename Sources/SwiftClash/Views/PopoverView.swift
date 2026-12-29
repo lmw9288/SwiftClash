@@ -1,3 +1,4 @@
+import AppKit
 import SwiftClashCore
 import SwiftUI
 
@@ -7,6 +8,7 @@ struct PopoverView: View {
     let quitApp: () -> Void
 
     @State private var expandedGroups: Set<String> = []
+    @State private var searchText = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,7 +25,9 @@ struct PopoverView: View {
 
                     modePickerSection
                     quickToggleCards
+                    exitIPCard
                     activeProfileCard
+                    popoverSearchBar
                     proxyGroupsSection
                 }
                 .padding(12)
@@ -227,6 +231,78 @@ struct PopoverView: View {
         .buttonStyle(.plain)
     }
 
+    // MARK: - Exit IP Card & Search
+
+    private var exitIPCard: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "location.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if let info = state.exitIP {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(info.ip, forType: .string)
+                    state.showToast("已复制出口 IP: \(info.ip)")
+                } label: {
+                    Text(info.displaySummary)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .help("点击复制出口 IP")
+            } else {
+                Text("当前出口 IP 未查询")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                Task { await state.checkExitIP() }
+            } label: {
+                if state.isCheckingExitIP {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Text(state.exitIP == nil ? "查询" : "刷新")
+                        .font(.caption2)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(state.isCheckingExitIP || !state.coreStatus.isRunning)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Color.secondary.opacity(0.08)))
+    }
+
+    private var popoverSearchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            TextField("搜索策略组或节点...", text: $searchText)
+                .textFieldStyle(.plain)
+                .font(.caption)
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.09)))
+    }
+
     // MARK: - Active Profile Card
 
     private var activeProfileCard: some View {
@@ -341,17 +417,32 @@ struct PopoverView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
             } else {
-                ForEach(state.orderedGroupNames, id: \.self) { groupName in
-                    if let group = state.proxyNodes[groupName] {
-                        popoverGroupCard(group)
+                let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let visibleGroups = state.orderedGroupNames.filter { groupName in
+                    guard !query.isEmpty else { return true }
+                    if groupName.lowercased().contains(query) { return true }
+                    return (state.proxyNodes[groupName]?.all ?? []).contains { $0.lowercased().contains(query) }
+                }
+                if visibleGroups.isEmpty {
+                    Text("没有匹配的节点或策略组")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                } else {
+                    ForEach(visibleGroups, id: \.self) { groupName in
+                        if let group = state.proxyNodes[groupName] {
+                            popoverGroupCard(group, query: query)
+                        }
                     }
                 }
             }
         }
     }
 
-    private func popoverGroupCard(_ group: MihomoProxyNode) -> some View {
-        let isExpanded = expandedGroups.contains(group.name)
+    private func popoverGroupCard(_ group: MihomoProxyNode, query: String) -> some View {
+        let isSearching = !query.isEmpty
+        let isExpanded = isSearching || expandedGroups.contains(group.name)
         let isTesting = state.isTestingGroup.contains(group.name)
 
         return VStack(spacing: 0) {
@@ -402,35 +493,61 @@ struct PopoverView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
 
-            if isExpanded, let children = group.all, !children.isEmpty {
+            if isExpanded, let allChildren = group.all, !allChildren.isEmpty {
+                let children = (!query.isEmpty && !group.name.lowercased().contains(query))
+                    ? allChildren.filter { $0.lowercased().contains(query) }
+                    : allChildren
                 Divider().padding(.horizontal, 8)
                 LazyVStack(spacing: 2) {
                     ForEach(children, id: \.self) { childName in
                         let isSelected = group.now == childName
                         let childNode = state.proxyNodes[childName]
-                        Button {
-                            guard group.isSelectable else { return }
-                            Task { await state.selectProxy(group: group.name, node: childName) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .font(.caption)
-                                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.4))
-                                Text(childName)
-                                    .font(.caption)
-                                    .lineLimit(1)
-                                Spacer()
-                                DelayBadge(delay: childNode?.latestDelay, alive: childNode?.alive)
+                        let isNodeTesting = state.isTestingNodes.contains(childName)
+                        let leaf = childNode?.isGroup == true
+                            ? ProxyChainResolver.resolveLeafNode(for: childName, in: state.proxyNodes)
+                            : childNode
+                        HStack(spacing: 6) {
+                            Button {
+                                guard group.isSelectable else { return }
+                                Task { await state.selectProxy(group: group.name, node: childName) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.caption)
+                                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.4))
+                                    Text(childName)
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                }
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
-                            )
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+
+                            if isNodeTesting {
+                                ProgressView().controlSize(.mini)
+                            } else if childName != "DIRECT", childName != "REJECT" {
+                                Button {
+                                    Task { await state.testSingleProxyDelay(name: childName) }
+                                } label: {
+                                    if leaf?.latestDelay != nil || leaf?.alive == false {
+                                        DelayBadge(delay: leaf?.latestDelay, alive: leaf?.alive)
+                                    } else {
+                                        Image(systemName: "bolt.fill")
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .help("单独测速此节点")
+                            }
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
+                        )
                     }
                 }
                 .padding(4)
