@@ -58,6 +58,7 @@ public final class AppState {
     public var isRefreshingProfile: Bool = false
     public var isDownloadingCore: Bool = false
     public var isTestingConnectivity: Bool = false
+    public var liveSystemProxyStatus = ScutilProxyStatus(httpEnabled: false, httpPort: nil, httpsEnabled: false, httpsPort: nil)
     public var isLogsPaused: Bool = false
     public var launchAtLogin: Bool = false
 
@@ -73,6 +74,7 @@ public final class AppState {
     private var client: MihomoClient?
 
     private var streamTasks: [Task<Void, Never>] = []
+    private var proxyGuardTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
     private var isShuttingDown = false
     private let maxLogCount = 1000
@@ -132,6 +134,8 @@ public final class AppState {
         await processManager.cleanupStaleProcess()
         tunHelperStatus = await tunHelperManager.status()
         refreshBinaryLocation()
+        await mergeSystemBypassDomainsIfNeeded(showFeedback: false)
+        startProxyGuard()
 
         networkMonitor.start(
             onPathChange: { [weak self] satisfied in
@@ -333,6 +337,8 @@ public final class AppState {
 
     public func shutdownCleanly() {
         isShuttingDown = true
+        proxyGuardTask?.cancel()
+        proxyGuardTask = nil
         stopStreams()
         networkMonitor.stop()
         if settings.systemProxyEnabled {
@@ -340,6 +346,73 @@ public final class AppState {
             persistState(proxyOwnedByUs: false)
         }
         MihomoProcessManager.stopSync(pidFileURL: storage.pidFileURL)
+    }
+
+    public func importSystemBypassDomains() async {
+        await mergeSystemBypassDomainsIfNeeded(showFeedback: true)
+    }
+
+    private func mergeSystemBypassDomainsIfNeeded(showFeedback: Bool) async {
+        let existing = await systemProxyManager.readCurrentBypassDomains()
+        guard !existing.isEmpty else {
+            if showFeedback { showToast("系统中没有可导入的绕过域名") }
+            return
+        }
+        var merged = settings.bypassDomains
+        var seen = Set(merged.map { $0.lowercased() })
+        var added = 0
+        for domain in existing {
+            if seen.insert(domain.lowercased()).inserted {
+                merged.append(domain)
+                added += 1
+            }
+        }
+        if added > 0 {
+            settings.bypassDomains = merged
+            persistState()
+            appendLocalLog(level: "info", message: "已从系统导入并保留 \(added) 条绕过域名")
+            if showFeedback { showToast("已导入 \(added) 条绕过域名") }
+        } else if showFeedback {
+            showToast("系统绕过域名已全部包含")
+        }
+    }
+
+    private func startProxyGuard() {
+        proxyGuardTask?.cancel()
+        proxyGuardTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self, !self.isShuttingDown else { break }
+
+                let status = await self.systemProxyManager.currentStatus()
+                self.liveSystemProxyStatus = status
+
+                guard self.settings.systemProxyEnabled,
+                      self.settings.proxyGuardEnabled,
+                      self.coreStatus.isRunning else {
+                    continue
+                }
+
+                if !status.httpEnabled || status.httpPort != self.settings.mixedPort {
+                    let listening = await self.processManager.isListening(on: self.settings.mixedPort)
+                    if listening {
+                        do {
+                            try await self.systemProxyManager.enable(
+                                port: self.settings.mixedPort,
+                                bypassDomains: self.settings.bypassDomains
+                            )
+                            self.liveSystemProxyStatus = await self.systemProxyManager.currentStatus()
+                            self.appendLocalLog(
+                                level: "warning",
+                                message: "检测到系统代理被其他程序修改或关闭，已自动恢复至 127.0.0.1:\(self.settings.mixedPort)"
+                            )
+                        } catch {
+                            self.appendLocalLog(level: "error", message: "系统代理守护恢复失败: \(error.localizedDescription)")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Config Compilation & Hot Reload
@@ -476,12 +549,14 @@ public final class AppState {
                 }
             }
 
+            await mergeSystemBypassDomainsIfNeeded(showFeedback: false)
             do {
                 try await systemProxyManager.enable(
                     port: settings.mixedPort,
                     bypassDomains: settings.bypassDomains
                 )
                 let status = await systemProxyManager.currentStatus()
+                liveSystemProxyStatus = status
                 if !status.httpEnabled || status.httpPort != settings.mixedPort {
                     errorBanner = "系统代理已调用，但 scutil 显示当前为 \(status.httpEnabled ? "端口 \(status.httpPort ?? -1)" : "未启用")，请检查权限或冲突程序"
                 } else {

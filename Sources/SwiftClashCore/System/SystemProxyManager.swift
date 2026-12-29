@@ -66,11 +66,37 @@ public actor SystemProxyManager {
     }
 
     public func listEnabledServices() -> [String] {
-        Self.listEnabledServicesSync()
+        Self.targetServicesSync()
+    }
+
+    public func readCurrentBypassDomains() -> [String] {
+        let services = Self.targetServicesSync()
+        // Prioritize Wi-Fi when present.
+        let ordered = services.sorted { a, b in
+            if a == "Wi-Fi" { return true }
+            if b == "Wi-Fi" { return false }
+            return a < b
+        }
+
+        var result: [String] = []
+        var seen: Set<String> = []
+
+        for service in ordered {
+            let output = Self.runNetworkSetupCapturing(["-getproxybypassdomains", service])
+            for rawLine in output.split(separator: "\n") {
+                let entry = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !entry.isEmpty else { continue }
+                if entry.lowercased().contains("there aren't any bypass domains") { continue }
+                if seen.insert(entry).inserted {
+                    result.append(entry)
+                }
+            }
+        }
+        return result
     }
 
     public func enable(host: String = "127.0.0.1", port: Int, bypassDomains: [String]) throws {
-        let services = Self.listEnabledServicesSync()
+        let services = Self.targetServicesSync()
         let portStr = String(port)
         let bypass = bypassDomains.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -101,12 +127,69 @@ public actor SystemProxyManager {
 
     /// Synchronous best-effort cleanup used in `applicationWillTerminate` and crash recovery.
     public static func disableSync() {
-        let services = listEnabledServicesSync()
+        let services = targetServicesSync()
         for service in services {
             runNetworkSetup(["-setwebproxystate", service, "off"])
             runNetworkSetup(["-setsecurewebproxystate", service, "off"])
             runNetworkSetup(["-setsocksfirewallproxystate", service, "off"])
         }
+    }
+
+    /// Parses `networksetup -listnetworkserviceorder` and returns only enabled services backed by
+    /// a real network device (filters out `*` disabled items and empty-device virtual VPN entries).
+    public static func parseHardwareServices(from serviceOrderOutput: String) -> [String] {
+        var result: [String] = []
+        var pendingName: String?
+
+        for rawLine in serviceOrderOutput.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty {
+                pendingName = nil
+                continue
+            }
+            if line.hasPrefix("An asterisk") {
+                continue
+            }
+
+            // Service header line: e.g. "(4) Wi-Fi" or "(*) Disabled Service"
+            if line.hasPrefix("("), !line.hasPrefix("(Hardware Port:") {
+                guard let closeIdx = line.firstIndex(of: ")") else {
+                    pendingName = nil
+                    continue
+                }
+                let marker = line[line.index(after: line.startIndex)..<closeIdx].trimmingCharacters(in: .whitespaces)
+                if marker == "*" {
+                    pendingName = nil
+                    continue
+                }
+                let name = line[line.index(after: closeIdx)...].trimmingCharacters(in: .whitespaces)
+                pendingName = name.isEmpty ? nil : name
+                continue
+            }
+
+            // Hardware line: e.g. "(Hardware Port: Wi-Fi, Device: en0)"
+            if let name = pendingName, line.hasPrefix("(Hardware Port:"), line.hasSuffix(")") {
+                if let deviceRange = line.range(of: "Device:") {
+                    let afterDevice = line[deviceRange.upperBound..<line.index(before: line.endIndex)]
+                    let device = afterDevice.trimmingCharacters(in: .whitespaces)
+                    if !device.isEmpty {
+                        result.append(name)
+                    }
+                }
+                pendingName = nil
+            }
+        }
+
+        return result
+    }
+
+    private static func targetServicesSync() -> [String] {
+        let orderOutput = runNetworkSetupCapturing(["-listnetworkserviceorder"])
+        let hardware = parseHardwareServices(from: orderOutput)
+        if !hardware.isEmpty {
+            return hardware
+        }
+        return listEnabledServicesSync()
     }
 
     private static func listEnabledServicesSync() -> [String] {

@@ -22,6 +22,9 @@ struct SettingsView: View {
         .onChange(of: state.settings.mixedPort) { _, newValue in
             portText = String(newValue)
         }
+        .onChange(of: state.settings.bypassDomains) { _, newDomains in
+            bypassText = newDomains.joined(separator: "\n")
+        }
     }
 
     // MARK: - Core Binary
@@ -130,6 +133,14 @@ struct SettingsView: View {
                 }
             ))
 
+            Toggle("系统代理守护（防止其他软件误关系统代理）", isOn: Binding(
+                get: { state.settings.proxyGuardEnabled },
+                set: { newVal in
+                    state.settings.proxyGuardEnabled = newVal
+                    state.persistState()
+                }
+            ))
+
             Picker("内核日志级别", selection: Binding(
                 get: { state.settings.logLevel },
                 set: { newVal in
@@ -151,6 +162,10 @@ struct SettingsView: View {
                     .frame(height: 90)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.25)))
                 HStack {
+                    Button("从系统导入") {
+                        Task { await state.importSystemBypassDomains() }
+                    }
+                    .controlSize(.small)
                     Spacer()
                     Button("恢复默认") {
                         bypassText = AppSettings.defaultBypassDomains.joined(separator: "\n")

@@ -251,6 +251,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var mode: ProxyMode
     public var logLevel: LogLevel
     public var systemProxyEnabled: Bool
+    public var proxyGuardEnabled: Bool
     public var tunEnabled: Bool
     public var tunStack: TunStack
     public var dnsMode: DnsMode
@@ -280,6 +281,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         mode: ProxyMode = .rule,
         logLevel: LogLevel = .info,
         systemProxyEnabled: Bool = false,
+        proxyGuardEnabled: Bool = true,
         tunEnabled: Bool = false,
         tunStack: TunStack = .gvisor,
         dnsMode: DnsMode = .fakeIP,
@@ -296,6 +298,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.mode = mode
         self.logLevel = logLevel
         self.systemProxyEnabled = systemProxyEnabled
+        self.proxyGuardEnabled = proxyGuardEnabled
         self.tunEnabled = tunEnabled
         self.tunStack = tunStack
         self.dnsMode = dnsMode
@@ -305,6 +308,26 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.customMihomoPath = customMihomoPath
         self.delayTestURL = delayTestURL
         self.delayTestTimeoutMs = delayTestTimeoutMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.mixedPort = try c.decodeIfPresent(Int.self, forKey: .mixedPort) ?? 7897
+        self.allowLan = try c.decodeIfPresent(Bool.self, forKey: .allowLan) ?? false
+        self.ipv6 = try c.decodeIfPresent(Bool.self, forKey: .ipv6) ?? false
+        self.mode = try c.decodeIfPresent(ProxyMode.self, forKey: .mode) ?? .rule
+        self.logLevel = try c.decodeIfPresent(LogLevel.self, forKey: .logLevel) ?? .info
+        self.systemProxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemProxyEnabled) ?? false
+        self.proxyGuardEnabled = try c.decodeIfPresent(Bool.self, forKey: .proxyGuardEnabled) ?? true
+        self.tunEnabled = try c.decodeIfPresent(Bool.self, forKey: .tunEnabled) ?? false
+        self.tunStack = try c.decodeIfPresent(TunStack.self, forKey: .tunStack) ?? .gvisor
+        self.dnsMode = try c.decodeIfPresent(DnsMode.self, forKey: .dnsMode) ?? .fakeIP
+        self.bypassDomains = try c.decodeIfPresent([String].self, forKey: .bypassDomains) ?? AppSettings.defaultBypassDomains
+        self.showSpeedInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showSpeedInMenuBar) ?? true
+        self.autoRefreshOnWake = try c.decodeIfPresent(Bool.self, forKey: .autoRefreshOnWake) ?? true
+        self.customMihomoPath = try c.decodeIfPresent(String.self, forKey: .customMihomoPath) ?? ""
+        self.delayTestURL = try c.decodeIfPresent(String.self, forKey: .delayTestURL) ?? "https://www.gstatic.com/generate_204"
+        self.delayTestTimeoutMs = try c.decodeIfPresent(Int.self, forKey: .delayTestTimeoutMs) ?? 5000
     }
 }
 

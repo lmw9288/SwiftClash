@@ -179,4 +179,52 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertFalse(disabled.httpsEnabled)
         XCTAssertNil(disabled.httpsPort)
     }
+
+    func testParseHardwareServicesFiltersVirtualVPNs() {
+        let output = """
+        An asterisk (*) denotes that a network service is disabled.
+        (1) USB 10/100/1000 LAN
+        (Hardware Port: USB 10/100/1000 LAN, Device: en7)
+
+        (*) Disabled Adapter
+        (Hardware Port: USB Ethernet, Device: en8)
+
+        (2) Wi-Fi
+        (Hardware Port: Wi-Fi, Device: en0)
+
+        (3) Clash Mi (system)
+        (Hardware Port: com.nebula.clashmi, Device: )
+
+        (4) UniFi Endpoint VPN
+        (Hardware Port: com.ui.uid.standard-desktop, Device: )
+        """
+        let services = SystemProxyManager.parseHardwareServices(from: output)
+        XCTAssertEqual(services, ["USB 10/100/1000 LAN", "Wi-Fi"])
+    }
+
+    func testAppSettingsBackwardsCompatibleDecoding() throws {
+        let legacyJSON = """
+        {
+          "mixedPort": 7897,
+          "allowLan": false,
+          "ipv6": false,
+          "mode": "rule",
+          "logLevel": "info",
+          "systemProxyEnabled": false,
+          "tunEnabled": false,
+          "tunStack": "gvisor",
+          "dnsMode": "fake-ip",
+          "bypassDomains": ["localhost"],
+          "showSpeedInMenuBar": true,
+          "autoRefreshOnWake": true,
+          "customMihomoPath": "",
+          "delayTestURL": "https://www.gstatic.com/generate_204",
+          "delayTestTimeoutMs": 5000
+        }
+        """
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.mixedPort, 7897)
+        XCTAssertTrue(decoded.proxyGuardEnabled)
+        XCTAssertEqual(decoded.bypassDomains, ["localhost"])
+    }
 }
