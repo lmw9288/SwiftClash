@@ -185,7 +185,16 @@ private struct AddProfileSheet: View {
 
             Form {
                 TextField("名称（可留空自动识别）", text: $name)
-                TextField("订阅链接 (https://...)", text: $url)
+                HStack(spacing: 8) {
+                    TextField("订阅链接 (https://...)", text: $url)
+                    Button("粘贴") {
+                        if let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !text.isEmpty {
+                            url = text
+                        }
+                    }
+                    .controlSize(.small)
+                }
             }
             .formStyle(.grouped)
 
