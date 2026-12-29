@@ -3,7 +3,9 @@ import SwiftUI
 
 struct RulesView: View {
     @Bindable var state: AppState
+    @FocusState private var isCustomSearchFocused: Bool
     @FocusState private var isActiveSearchFocused: Bool
+    @FocusState private var isTesterFocused: Bool
     @State private var showAddSheet = false
     @State private var showBatchAddSheet = false
     @State private var editingRule: CustomRule?
@@ -33,15 +35,40 @@ struct RulesView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                ruleTesterSection
-                customProxyGroupsSection
-                customRulesSection
-                overrideSection
-                activeRulesSection
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Picker("规则页签", selection: $state.rulesSubTabRaw) {
+                    Text("我的规则 (\(state.customRules.count))").tag("custom")
+                    Text("生效规则 (\(state.activeRules.count))").tag("active")
+                    Text("规则测试").tag("tester")
+                    Text("策略组 & 覆写").tag("groups")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 480)
+                Spacer()
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    switch state.rulesSubTabRaw {
+                    case "active":
+                        activeRulesSection
+                    case "tester":
+                        ruleTesterSection
+                    case "groups":
+                        customProxyGroupsSection
+                        overrideSection
+                    default:
+                        customRulesSection
+                    }
+                }
+                .padding(16)
+            }
         }
         .sheet(isPresented: $showAddSheet) {
             CustomRuleEditorSheet(
@@ -91,7 +118,11 @@ struct RulesView: View {
         }
         .onChange(of: state.searchFocusTick) { _, _ in
             if state.selectedTab == .rules {
-                isActiveSearchFocused = true
+                switch state.rulesSubTabRaw {
+                case "active": isActiveSearchFocused = true
+                case "tester": isTesterFocused = true
+                default: isCustomSearchFocused = true
+                }
             }
         }
     }
@@ -168,6 +199,7 @@ struct RulesView: View {
                     placeholder: "例如 https://antigravity.google 或 mempool.com",
                     text: $state.ruleTestQuery,
                     maxWidth: nil,
+                    focus: $isTesterFocused,
                     onSubmit: runLiveRouteProbe
                 )
                 SCSearchField(
@@ -335,7 +367,8 @@ struct RulesView: View {
                     SCSearchField(
                         placeholder: "搜索优先规则...",
                         text: $state.customRuleSearchText,
-                        maxWidth: 190
+                        maxWidth: 190,
+                        focus: $isCustomSearchFocused
                     )
                 }
                 Menu {

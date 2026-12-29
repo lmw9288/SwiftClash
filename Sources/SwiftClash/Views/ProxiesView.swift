@@ -60,13 +60,14 @@ struct ProxiesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 10) {
-                HStack(spacing: 10) {
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
                     SCSearchField(
-                        placeholder: "搜索节点或策略组...",
+                        placeholder: "搜索节点或策略组（回车切换首个）...",
                         text: $state.proxySearchText,
-                        maxWidth: 260,
-                        focus: $isSearchFocused
+                        maxWidth: 280,
+                        focus: $isSearchFocused,
+                        onSubmit: switchToFirstSearchMatch
                     )
 
                     Spacer(minLength: 6)
@@ -177,8 +178,6 @@ struct ProxiesView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
-                } else if let groupName = primarySelectableGroup {
-                    currentRouteStrip(for: groupName)
                 }
 
                 if availableRegionCounts.count >= 2 || sortByDelay || hideTimedOut {
@@ -189,7 +188,8 @@ struct ProxiesView: View {
                     favoritesBar
                 }
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
 
             Divider()
 
@@ -223,105 +223,19 @@ struct ProxiesView: View {
         }
     }
 
-    private func currentRouteStrip(for groupName: String) -> some View {
-        let leaf = ProxyChainResolver.resolveLeafNode(for: groupName, in: state.proxyNodes)
-        let activeName = leaf?.name ?? state.proxyNodes[groupName]?.now ?? "未选择"
-        let canTestActive = activeName != "未选择" && activeName != "DIRECT" && activeName != "REJECT"
-        let isTestingActive = state.isTestingNodes.contains(activeName)
-
-        return HStack(spacing: 8) {
-            Circle()
-                .fill(state.coreStatus.isRunning ? Color.green : Color.gray)
-                .frame(width: 7, height: 7)
-
-            Text("当前出口")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-
-            Text(ProxyRegionClassifier.displayNameWithFlag(activeName))
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-
-            if let leaf, (leaf.latestDelay != nil || leaf.alive == false) {
-                DelayBadge(delay: leaf.latestDelay, alive: leaf.alive)
+    private func switchToFirstSearchMatch() {
+        let query = state.proxySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty,
+              let groupName = primarySelectableGroup,
+              let group = state.proxyNodes[groupName] else { return }
+        guard let firstMatch = filteredMembers(for: group).first(where: { name in
+            if let node = state.proxyNodes[name], node.isGroup && !node.isSelectable {
+                return true
             }
-
-            if state.settings.autoFailoverEnabled {
-                SCBadgePill(text: "自动容灾", color: .green)
-            }
-
-            if canTestActive {
-                Button {
-                    Task { await state.testSingleProxyDelay(name: activeName) }
-                } label: {
-                    if isTestingActive {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.orange)
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(isTestingActive)
-                .help("测速当前节点")
-            }
-
-            Spacer(minLength: 8)
-
-            Button {
-                Task { await state.checkExitIP() }
-            } label: {
-                HStack(spacing: 4) {
-                    if state.isCheckingExitIP {
-                        ProgressView().controlSize(.mini)
-                    } else if let ip = state.exitIP {
-                        Text(ip.displaySummary)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    } else {
-                        Image(systemName: "location.circle")
-                            .font(.caption2)
-                        Text("查出口 IP")
-                            .font(.caption2)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(state.isCheckingExitIP)
-            .help("点击刷新当前代理出口 IP (⌘⇧I)")
-
-            Divider().frame(height: 12)
-
-            Menu {
-                Button {
-                    Task { await state.selectFastestProxy(in: groupName, region: nil) }
-                } label: {
-                    Label("全局最快", systemImage: "globe")
-                }
-                let currentRegion = ProxyRegionClassifier.classify(activeName)
-                if currentRegion != .other {
-                    Button {
-                        Task { await state.selectFastestProxy(in: groupName, region: currentRegion) }
-                    } label: {
-                        Label("同区最快（\(currentRegion.flag) \(currentRegion.displayName)）", systemImage: "location")
-                    }
-                }
-            } label: {
-                Label("选最快", systemImage: "gauge.with.dots.needle.67percent")
-                    .font(.caption2.weight(.medium))
-            } primaryAction: {
-                Task { await state.selectFastestProxy(in: groupName, region: nil) }
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("点击切换全局最快；点下拉箭头可选择同地区最快")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(SCTheme.cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(SCTheme.hairline, lineWidth: 0.7))
+            return true
+        }) else { return }
+        state.proxySearchText = ""
+        Task { await state.selectProxy(group: groupName, node: firstMatch) }
     }
 
     private var primarySelectableGroup: String? {
@@ -580,6 +494,9 @@ struct ProxiesView: View {
                         if !group.isSelectable {
                             SCBadgePill(text: "自动 · 只读", color: .orange)
                                 .help("此分组由内核自动测速选择，不可手动切换")
+                        } else if group.name == primarySelectableGroup && state.settings.autoFailoverEnabled {
+                            SCBadgePill(text: "自动容灾", color: .green)
+                                .help("当前节点连续无响应时自动切换到同地区最快节点")
                         }
                         Text("\(members.count) 节点")
                             .font(.caption2)
@@ -600,13 +517,28 @@ struct ProxiesView: View {
                 .buttonStyle(.plain)
 
                 if group.isSelectable {
-                    Button {
-                        Task { await state.selectFastestProxy(in: group.name) }
+                    let activeRegion = ProxyRegionClassifier.classify(leafNode?.name ?? group.now ?? "")
+                    Menu {
+                        Button {
+                            Task { await state.selectFastestProxy(in: group.name, region: nil) }
+                        } label: {
+                            Label("全局最快", systemImage: "globe")
+                        }
+                        if activeRegion != .other {
+                            Button {
+                                Task { await state.selectFastestProxy(in: group.name, region: activeRegion) }
+                            } label: {
+                                Label("同区最快（\(activeRegion.flag) \(activeRegion.displayName)）", systemImage: "location")
+                            }
+                        }
                     } label: {
                         Image(systemName: "gauge.with.dots.needle.67percent")
+                    } primaryAction: {
+                        Task { await state.selectFastestProxy(in: group.name, region: nil) }
                     }
-                    .buttonStyle(.borderless)
-                    .help("一键选择延迟最低的可用节点")
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("点击选择全局最快；下拉箭头可选同地区最快")
                 }
 
                 if let now = group.now {
