@@ -68,7 +68,7 @@ public enum ConfigCompiler {
         if !trimmedOverride.isEmpty {
             let overrideSections = parseTopLevelSections(trimmedOverride)
             for overrideSection in overrideSections {
-                guard let key = overrideSection.key else { continue }
+                guard overrideSection.key != nil else { continue }
                 replaceOrAppend(section: overrideSection, in: &sections)
             }
         }

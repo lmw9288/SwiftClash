@@ -236,11 +236,11 @@ public actor MihomoClient {
     ) -> AsyncStream<T> {
         AsyncStream { continuation in
             let task = Task {
-                guard let url = try? await self.makeWSURL(path: path, queryItems: queryItems) else {
+                guard let url = try? self.makeWSURL(path: path, queryItems: queryItems) else {
                     continuation.finish()
                     return
                 }
-                let req = await self.authorizedRequest(url: url)
+                let req = self.authorizedRequest(url: url)
                 let wsTask = self.session.webSocketTask(with: req)
                 wsTask.resume()
 
