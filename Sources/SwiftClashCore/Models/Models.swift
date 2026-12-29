@@ -264,6 +264,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var bypassDomains: [String]
     public var showSpeedInMenuBar: Bool
     public var autoRefreshOnWake: Bool
+    public var closeConnectionsOnProxySwitch: Bool
     public var customMihomoPath: String
     public var delayTestURL: String
     public var delayTestTimeoutMs: Int
@@ -295,6 +296,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         bypassDomains: [String] = AppSettings.defaultBypassDomains,
         showSpeedInMenuBar: Bool = false,
         autoRefreshOnWake: Bool = true,
+        closeConnectionsOnProxySwitch: Bool = true,
         customMihomoPath: String = "",
         delayTestURL: String = "https://www.gstatic.com/generate_204",
         delayTestTimeoutMs: Int = 5000
@@ -313,6 +315,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.bypassDomains = bypassDomains
         self.showSpeedInMenuBar = showSpeedInMenuBar
         self.autoRefreshOnWake = autoRefreshOnWake
+        self.closeConnectionsOnProxySwitch = closeConnectionsOnProxySwitch
         self.customMihomoPath = customMihomoPath
         self.delayTestURL = delayTestURL
         self.delayTestTimeoutMs = delayTestTimeoutMs
@@ -334,6 +337,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.bypassDomains = try c.decodeIfPresent([String].self, forKey: .bypassDomains) ?? AppSettings.defaultBypassDomains
         self.showSpeedInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showSpeedInMenuBar) ?? false
         self.autoRefreshOnWake = try c.decodeIfPresent(Bool.self, forKey: .autoRefreshOnWake) ?? true
+        self.closeConnectionsOnProxySwitch = try c.decodeIfPresent(Bool.self, forKey: .closeConnectionsOnProxySwitch) ?? true
         self.customMihomoPath = try c.decodeIfPresent(String.self, forKey: .customMihomoPath) ?? ""
         self.delayTestURL = try c.decodeIfPresent(String.self, forKey: .delayTestURL) ?? "https://www.gstatic.com/generate_204"
         self.delayTestTimeoutMs = try c.decodeIfPresent(Int.self, forKey: .delayTestTimeoutMs) ?? 5000
@@ -437,6 +441,111 @@ public struct MihomoProxyNode: Codable, Equatable, Identifiable, Sendable {
     public var latestDelay: Int? {
         guard let last = history?.last?.delay, last > 0 else { return nil }
         return last
+    }
+}
+
+public enum ProxyRegion: String, CaseIterable, Identifiable, Sendable {
+    case hongKong
+    case singapore
+    case japan
+    case taiwan
+    case unitedStates
+    case korea
+    case europe
+    case other
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .hongKong: return "香港"
+        case .singapore: return "新加坡"
+        case .japan: return "日本"
+        case .taiwan: return "台湾"
+        case .unitedStates: return "美国"
+        case .korea: return "韩国"
+        case .europe: return "欧洲"
+        case .other: return "其他"
+        }
+    }
+
+    public var flag: String {
+        switch self {
+        case .hongKong: return "🇭🇰"
+        case .singapore: return "🇸🇬"
+        case .japan: return "🇯🇵"
+        case .taiwan: return "🇹🇼"
+        case .unitedStates: return "🇺🇸"
+        case .korea: return "🇰🇷"
+        case .europe: return "🇪🇺"
+        case .other: return "🌐"
+        }
+    }
+}
+
+public enum ProxyRegionClassifier {
+    private static let patterns: [(ProxyRegion, [String], [String])] = [
+        // (region, substring tokens [CN/flags/full English], word-boundary ISO tokens)
+        (.hongKong, ["🇭🇰", "香港", "hong kong", "hongkong"], ["hk"]),
+        (.singapore, ["🇸🇬", "新加坡", "狮城", "singapore"], ["sg"]),
+        (.japan, ["🇯🇵", "日本", "东京", "大阪", "tokyo", "osaka", "japan"], ["jp"]),
+        (.taiwan, ["🇹🇼", "台湾", "台北", "高雄", "taiwan", "taipei"], ["tw"]),
+        (.unitedStates, ["🇺🇸", "美国", "洛杉矶", "圣克拉拉", "圣何塞", "凤凰城", "西雅图", "纽约", "芝加哥", "硅谷", "达拉斯", "united states", "los angeles", "san jose", "seattle", "phoenix", "silicon valley", "new york"], ["us", "usa"]),
+        (.korea, ["🇰🇷", "韩国", "首尔", "korea", "seoul"], ["kr"]),
+        (.europe, ["🇬🇧", "🇩🇪", "🇫🇷", "🇳🇱", "🇪🇺", "英国", "伦敦", "德国", "法兰克福", "法国", "巴黎", "荷兰", "阿姆斯特丹", "瑞士", "欧洲", "united kingdom", "london", "germany", "frankfurt", "france", "paris", "netherlands", "amsterdam", "europe"], ["uk", "gb", "de", "fr", "nl"])
+    ]
+
+    public static func classify(_ name: String) -> ProxyRegion {
+        let lower = name.lowercased()
+        let tokens = Set(
+            lower.split { ch in
+                !(ch.isASCII && (ch.isLetter || ch.isNumber))
+            }
+            .map(String.init)
+        )
+
+        for (region, substrings, isoTokens) in patterns {
+            if substrings.contains(where: { lower.contains($0) }) {
+                return region
+            }
+            if isoTokens.contains(where: { tokens.contains($0) }) {
+                return region
+            }
+        }
+        return .other
+    }
+}
+
+public enum ProxyChainResolver {
+    public static func resolveSelectionChain(
+        for groupName: String,
+        in nodes: [String: MihomoProxyNode],
+        maxDepth: Int = 10
+    ) -> [String] {
+        var chain: [String] = []
+        var visited: Set<String> = [groupName]
+        var current = nodes[groupName]?.now
+
+        while let next = current, !next.isEmpty, chain.count < maxDepth {
+            if visited.contains(next) { break }
+            visited.insert(next)
+            chain.append(next)
+            guard let nextNode = nodes[next], nextNode.isGroup else { break }
+            current = nextNode.now
+        }
+        return chain
+    }
+
+    public static func resolveLeafNode(
+        for name: String,
+        in nodes: [String: MihomoProxyNode],
+        maxDepth: Int = 10
+    ) -> MihomoProxyNode? {
+        guard let initial = nodes[name] else { return nil }
+        guard initial.isGroup else { return initial }
+        let chain = resolveSelectionChain(for: name, in: nodes, maxDepth: maxDepth)
+        guard let leafName = chain.last else { return initial }
+        return nodes[leafName]
     }
 }
 

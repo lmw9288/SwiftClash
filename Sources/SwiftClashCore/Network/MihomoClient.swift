@@ -239,6 +239,12 @@ public actor MihomoClient {
         _ = try await send(authorizedRequest(url: url, method: "PUT", body: payload))
     }
 
+    public func fetchConnections() async throws -> [MihomoConnection] {
+        let url = try makeHTTPURL(path: "/connections")
+        let data = try await send(authorizedRequest(url: url))
+        return try decode(MihomoConnectionsSnapshot.self, from: data).connections ?? []
+    }
+
     public func closeConnection(id: String) async throws {
         let encoded = Self.encodeProxyPathComponent(id)
         let url = try makeHTTPURL(path: "/connections/\(encoded)")

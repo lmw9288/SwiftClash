@@ -228,8 +228,46 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertEqual(decoded.mixedPort, 7897)
         XCTAssertTrue(decoded.proxyGuardEnabled)
         XCTAssertFalse(decoded.privilegedCoreEnabled)
+        XCTAssertTrue(decoded.closeConnectionsOnProxySwitch)
         XCTAssertFalse(AppSettings().showSpeedInMenuBar)
+        XCTAssertTrue(AppSettings().closeConnectionsOnProxySwitch)
         XCTAssertEqual(decoded.bypassDomains, ["localhost"])
+    }
+
+    func testProxyRegionClassifierAndChainResolver() {
+        XCTAssertEqual(ProxyRegionClassifier.classify("美国洛杉矶-1|联通优化"), .unitedStates)
+        XCTAssertEqual(ProxyRegionClassifier.classify("2x专线-新加坡-3"), .singapore)
+        XCTAssertEqual(ProxyRegionClassifier.classify("日本cdn1|电信高速"), .japan)
+        XCTAssertEqual(ProxyRegionClassifier.classify("🇭🇰 HK-Edge-01"), .hongKong)
+        XCTAssertEqual(ProxyRegionClassifier.classify("TW Taipei"), .taiwan)
+        XCTAssertEqual(ProxyRegionClassifier.classify("US-West-02"), .unitedStates)
+        XCTAssertEqual(ProxyRegionClassifier.classify("August Node"), .other)
+        XCTAssertEqual(ProxyRegionClassifier.classify("DIRECT"), .other)
+
+        let nodes: [String: MihomoProxyNode] = [
+            "Gemini": MihomoProxyNode(name: "Gemini", type: "Selector", now: "Antigravity", all: ["Antigravity"]),
+            "Antigravity": MihomoProxyNode(name: "Antigravity", type: "Selector", now: "2x专线-新加坡-3", all: ["2x专线-新加坡-3"]),
+            "2x专线-新加坡-3": MihomoProxyNode(name: "2x专线-新加坡-3", type: "Vless", history: [MihomoDelayHistory(time: nil, delay: 88)], alive: true),
+            "LoopA": MihomoProxyNode(name: "LoopA", type: "Selector", now: "LoopB", all: ["LoopB"]),
+            "LoopB": MihomoProxyNode(name: "LoopB", type: "Selector", now: "LoopA", all: ["LoopA"])
+        ]
+
+        XCTAssertEqual(
+            ProxyChainResolver.resolveSelectionChain(for: "Gemini", in: nodes),
+            ["Antigravity", "2x专线-新加坡-3"]
+        )
+        XCTAssertEqual(
+            ProxyChainResolver.resolveLeafNode(for: "Gemini", in: nodes)?.name,
+            "2x专线-新加坡-3"
+        )
+        XCTAssertEqual(
+            ProxyChainResolver.resolveLeafNode(for: "Gemini", in: nodes)?.latestDelay,
+            88
+        )
+        XCTAssertEqual(
+            ProxyChainResolver.resolveSelectionChain(for: "LoopA", in: nodes),
+            ["LoopB"]
+        )
     }
 
     func testMihomoRuntimeConfigAndHelperCredentialsDecoding() throws {
