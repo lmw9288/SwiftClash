@@ -63,6 +63,7 @@ public final class AppState {
     public var profiles: [Profile] = []
     public var activeProfileId: UUID?
     public var customRules: [CustomRule] = []
+    public var customProxyGroups: [CustomProxyGroup] = []
     public var rawOverrideYAML: String = ""
     public var settings: AppSettings = AppSettings()
 
@@ -74,6 +75,7 @@ public final class AppState {
     public var tunHelperStatus: TunHelperStatus = .notInstalled
 
     public var traffic: MihomoTraffic = MihomoTraffic()
+    public var trafficHistory: [MihomoTraffic] = []
     public var proxyNodes: [String: MihomoProxyNode] = [:]
     public var orderedGroupNames: [String] = []
     public var activeRules: [MihomoRuleItem] = []
@@ -90,6 +92,7 @@ public final class AppState {
     public var isDownloadingCore: Bool = false
     public var isTestingConnectivity: Bool = false
     public var isCheckingExitIP: Bool = false
+    public var isProbingRoute: Bool = false
     public var exitIP: ExitIPInfo?
     public var isConnectionsPaused: Bool = false
     public var isBusyCore: Bool = false
@@ -114,6 +117,7 @@ public final class AppState {
     private var streamTasks: [Task<Void, Never>] = []
     private var proxyGuardTask: Task<Void, Never>?
     private var portBindRetryTask: Task<Void, Never>?
+    private var profileAutoUpdateTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
     private var pendingCrashProxyCleanup = false
     private var lastConnectionsUpdate = Date.distantPast
@@ -146,6 +150,7 @@ public final class AppState {
         self.profiles = state.profiles
         self.activeProfileId = state.activeProfileId ?? state.profiles.first?.id
         self.customRules = state.customRules
+        self.customProxyGroups = state.customProxyGroups
         self.rawOverrideYAML = state.rawOverrideYAML
         self.settings = state.settings
 
@@ -163,6 +168,7 @@ public final class AppState {
             profiles: profiles,
             activeProfileId: activeProfileId,
             customRules: customRules,
+            customProxyGroups: customProxyGroups,
             rawOverrideYAML: rawOverrideYAML,
             settings: settings,
             systemProxyWasActiveByUs: proxyOwnedByUs ?? settings.systemProxyEnabled
@@ -184,6 +190,7 @@ public final class AppState {
         refreshBinaryLocation()
         await mergeSystemBypassDomainsIfNeeded(showFeedback: false)
         startProxyGuard()
+        startProfileAutoUpdateScheduler()
 
         networkMonitor.start(
             onPathChange: { [weak self] satisfied in
@@ -694,6 +701,8 @@ public final class AppState {
         portBindRetryTask = nil
         proxyGuardTask?.cancel()
         proxyGuardTask = nil
+        profileAutoUpdateTask?.cancel()
+        profileAutoUpdateTask = nil
         stopStreams()
         networkMonitor.stop()
         if settings.systemProxyEnabled {
@@ -817,6 +826,7 @@ public final class AppState {
         return ConfigCompiler.compile(
             baseYAML: baseYAML,
             customRules: customRules,
+            customProxyGroups: customProxyGroups,
             rawOverrideYAML: rawOverrideYAML,
             settings: settings,
             controllerPort: controllerPort ?? 19090,
@@ -1388,6 +1398,187 @@ public final class AppState {
         persistState()
     }
 
+    // MARK: - Favorites & Select Fastest
+
+    public func isFavoriteProxy(_ name: String) -> Bool {
+        settings.favoriteProxies.contains(name)
+    }
+
+    public func toggleFavoriteProxy(_ name: String) {
+        if let idx = settings.favoriteProxies.firstIndex(of: name) {
+            settings.favoriteProxies.remove(at: idx)
+            showToast("已取消收藏: \(name)")
+        } else {
+            settings.favoriteProxies.append(name)
+            showToast("已收藏节点: \(name)")
+        }
+        persistState()
+    }
+
+    public func selectFastestProxy(in groupName: String) async {
+        guard let group = proxyNodes[groupName], group.isSelectable, let members = group.all, !members.isEmpty else {
+            return
+        }
+        let candidates = members.filter { member in
+            guard member != "DIRECT", member != "REJECT" else { return false }
+            return proxyNodes[member] != nil
+        }
+        guard !candidates.isEmpty else { return }
+
+        let hasCached = candidates.contains { name in
+            let leaf = proxyNodes[name]?.isGroup == true
+                ? ProxyChainResolver.resolveLeafNode(for: name, in: proxyNodes)
+                : proxyNodes[name]
+            return (leaf?.latestDelay ?? 0) > 0
+        }
+        if !hasCached {
+            await testGroupDelay(group: groupName)
+        }
+
+        let best = candidates.compactMap { name -> (name: String, delay: Int)? in
+            let leaf = proxyNodes[name]?.isGroup == true
+                ? ProxyChainResolver.resolveLeafNode(for: name, in: proxyNodes)
+                : proxyNodes[name]
+            guard let delay = leaf?.latestDelay, delay > 0 else { return nil }
+            return (name, delay)
+        }.min(by: { $0.delay < $1.delay })
+
+        guard let best else {
+            showToast("「\(groupName)」暂无可用节点，请先测速")
+            return
+        }
+        await selectProxy(group: groupName, node: best.name)
+        showToast("已选最快节点: \(best.name) (\(best.delay) ms)")
+    }
+
+    // MARK: - Visual Custom Proxy Groups
+
+    public func addCustomProxyGroup(_ group: CustomProxyGroup) async {
+        customProxyGroups.append(group)
+        showToast("已创建策略组: \(group.name)")
+        await applyConfigAndReload()
+    }
+
+    public func updateCustomProxyGroup(_ group: CustomProxyGroup) async {
+        guard let idx = customProxyGroups.firstIndex(where: { $0.id == group.id }) else { return }
+        customProxyGroups[idx] = group
+        showToast("已更新策略组: \(group.name)")
+        await applyConfigAndReload()
+    }
+
+    public func toggleCustomProxyGroup(id: UUID) async {
+        guard let idx = customProxyGroups.firstIndex(where: { $0.id == id }) else { return }
+        customProxyGroups[idx].enabled.toggle()
+        await applyConfigAndReload()
+    }
+
+    public func deleteCustomProxyGroup(id: UUID) async {
+        customProxyGroups.removeAll { $0.id == id }
+        await applyConfigAndReload()
+    }
+
+    // MARK: - Scheduled Profile Auto-Update
+
+    public func setProfileAutoUpdateHours(_ hours: Int) {
+        settings.profileAutoUpdateHours = max(0, hours)
+        persistState()
+        startProfileAutoUpdateScheduler()
+        if hours > 0 {
+            showToast("已开启订阅自动更新（每 \(hours) 小时）")
+        } else {
+            showToast("已关闭订阅自动更新")
+        }
+    }
+
+    private func startProfileAutoUpdateScheduler() {
+        profileAutoUpdateTask?.cancel()
+        profileAutoUpdateTask = nil
+        let hours = settings.profileAutoUpdateHours
+        guard hours > 0 else { return }
+
+        profileAutoUpdateTask = Task { [weak self] in
+            let interval = TimeInterval(hours * 3600)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(900)) // check every 15 minutes
+                guard !Task.isCancelled, let self, !self.isShuttingDown else { break }
+                let staleRemote = self.profiles.filter { $0.isRemote && Date().timeIntervalSince($0.updatedAt) >= interval }
+                for profile in staleRemote {
+                    if Task.isCancelled { break }
+                    await self.refreshProfile(profile)
+                }
+            }
+        }
+    }
+
+    // MARK: - Live Kernel Route Probe
+
+    public func probeRouteLive(urlOrHost: String) async -> (rule: String, chain: [String])? {
+        let host = RuleTester.normalizeHost(urlOrHost)
+        guard !host.isEmpty else { return nil }
+        guard !isProbingRoute else { return nil }
+        isProbingRoute = true
+        defer { isProbingRoute = false }
+
+        let port = settings.mixedPort
+        guard await isActiveCoreListening(on: port) else {
+            errorBanner = "SwiftClash 未在端口 \(port) 监听，无法执行实测"
+            return nil
+        }
+
+        let targetURLString = urlOrHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("http")
+            ? urlOrHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "https://\(host)/"
+        guard let url = URL(string: targetURLString) else { return nil }
+
+        let beforeLogCount = logs.count
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 6
+        config.timeoutIntervalForResource = 6
+        config.connectionProxyDictionary = [
+            "HTTPEnable": 1,
+            "HTTPProxy": "127.0.0.1",
+            "HTTPPort": port,
+            "HTTPSEnable": 1,
+            "HTTPSProxy": "127.0.0.1",
+            "HTTPSPort": port
+        ]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        _ = try? await session.data(for: req)
+
+        // Check active connections first for exact structured rule/chain.
+        if let active = try? await client?.fetchConnections(),
+           let hit = active.first(where: { $0.displayHost.lowercased() == host }) {
+            let ruleText = hit.rulePayload.isEmpty ? hit.rule : "\(hit.rule)(\(hit.rulePayload))"
+            return (ruleText, hit.chains.reversed())
+        }
+
+        // Fall back to recent log entries emitted by Mihomo during the probe.
+        try? await Task.sleep(for: .milliseconds(250))
+        let newSlice = logs.count >= beforeLogCount ? Array(logs.dropFirst(beforeLogCount)) : Array(logs.suffix(60))
+        let searchPool = (newSlice + logs.suffix(80)).reversed()
+        for entry in searchPool {
+            let text = entry.payload
+            guard text.lowercased().contains(host), text.contains(" match "), text.contains(" using ") else {
+                continue
+            }
+            if let matchRange = text.range(of: " match "),
+               let usingRange = text.range(of: " using ", range: matchRange.upperBound..<text.endIndex) {
+                let ruleText = String(text[matchRange.upperBound..<usingRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                let usingText = String(text[usingRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                let parsedChain = usingText
+                    .replacingOccurrences(of: "]", with: "")
+                    .split(separator: "[")
+                    .map { String($0).trimmingCharacters(in: .whitespaces) }
+                return (ruleText, parsedChain)
+            }
+        }
+        return nil
+    }
+
     public func testGroupDelay(group: String) async {
         guard let client, let nodeNames = proxyNodes[group]?.all, !nodeNames.isEmpty else { return }
         isTestingGroup.insert(group)
@@ -1538,6 +1729,7 @@ public final class AppState {
             let compiled = ConfigCompiler.compile(
                 baseYAML: normalized,
                 customRules: customRules,
+                customProxyGroups: customProxyGroups,
                 rawOverrideYAML: rawOverrideYAML,
                 settings: settings,
                 controllerPort: controllerPort,
@@ -1726,9 +1918,14 @@ public final class AppState {
             let stream = await client.trafficStream()
             for await item in stream {
                 if Task.isCancelled { break }
-                self?.traffic = item
-                if self?.settings.showSpeedInMenuBar == true {
-                    self?.onStatusBarNeedsUpdate?()
+                guard let self else { break }
+                self.traffic = item
+                self.trafficHistory.append(item)
+                if self.trafficHistory.count > 24 {
+                    self.trafficHistory.removeFirst(self.trafficHistory.count - 24)
+                }
+                if self.settings.showSpeedInMenuBar {
+                    self.onStatusBarNeedsUpdate?()
                 }
             }
         }
