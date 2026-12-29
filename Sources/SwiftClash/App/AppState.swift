@@ -7,7 +7,7 @@ import SwiftClashCore
 public enum CoreStatus: Equatable, Sendable {
     case stopped
     case starting
-    case running(proxyPort: Int, controllerPort: Int)
+    case running(proxyPort: Int, controllerPort: Int, privileged: Bool = false)
     case missingBinary
     case error(String)
 
@@ -20,7 +20,8 @@ public enum CoreStatus: Equatable, Sendable {
         switch self {
         case .stopped: return "已停止"
         case .starting: return "启动中..."
-        case .running(let proxyPort, _): return "运行中 · 端口 \(proxyPort)"
+        case .running(let proxyPort, _, let privileged):
+            return privileged ? "运行中 (特权) · 端口 \(proxyPort)" : "运行中 · 端口 \(proxyPort)"
         case .missingBinary: return "缺少 mihomo 内核"
         case .error(let msg): return "错误: \(msg)"
         }
@@ -60,6 +61,8 @@ public final class AppState {
     public var isTestingConnectivity: Bool = false
     public var isBusyCore: Bool = false
     public var isBusyProxy: Bool = false
+    public var usingPrivilegedCore: Bool = false
+    public var isManagingHelper: Bool = false
     public var liveSystemProxyStatus = ScutilProxyStatus(httpEnabled: false, httpPort: nil, httpsEnabled: false, httpsPort: nil)
     public var isLogsPaused: Bool = false
     public var launchAtLogin: Bool = false
@@ -219,9 +222,119 @@ public final class AppState {
         onStatusBarNeedsUpdate?()
 
         do {
+            let targetPort = settings.mixedPort
+
+            // 1. Prefer existing privileged LaunchDaemon helper when enabled or already running.
+            //    This avoids password prompts and enables macOS 27+ PROCESS-NAME matching.
+            let currentHelperStatus = await tunHelperManager.status()
+            tunHelperStatus = currentHelperStatus
+            if settings.privilegedCoreEnabled || currentHelperStatus == .installedRunning,
+               let creds = await tunHelperManager.loadCredentials() {
+                let helperClient = MihomoClient(port: creds.port, secret: creds.secret)
+                var helperVersion: MihomoVersion?
+                for _ in 0..<10 {
+                    if let v = try? await helperClient.fetchVersion() {
+                        helperVersion = v
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+
+                if let helperVersion {
+                    await processManager.stop()
+                    let liveCfg = try? await helperClient.fetchConfigs()
+                    if liveCfg?.mixedPort != targetPort && !MihomoProcessManager.isLocalPortAvailable(targetPort) {
+                        let msg = "端口 \(targetPort) 正被其他程序（如 Clash Verge）占用，请先退出 Clash Verge 或在设置中更换端口"
+                        usingPrivilegedCore = true
+                        client = helperClient
+                        coreStatus = .error("端口 \(targetPort) 被占用")
+                        errorBanner = msg
+                        appendLocalLog(level: "error", message: msg)
+                        onStatusBarNeedsUpdate?()
+                        return
+                    }
+
+                    let compiled = compileCurrentConfig(controllerPort: creds.port, controllerSecret: creds.secret)
+                    let candidateURL = try storage.writeValidationConfig(compiled)
+                    try await processManager.validateConfig(
+                        binaryURL: binaryURL,
+                        dataDir: storage.baseDirectory,
+                        configURL: candidateURL
+                    )
+                    try storage.writeRuntimeConfig(compiled)
+                    try await tunHelperManager.writeRuntimeConfig(compiled)
+                    try await helperClient.reloadConfig(path: TunHelperManager.activeConfigPath)
+
+                    self.client = helperClient
+                    self.usingPrivilegedCore = true
+                    self.coreVersion = helperVersion.version
+                    self.tunHelperStatus = .installedRunning
+                    if !settings.privilegedCoreEnabled {
+                        settings.privilegedCoreEnabled = true
+                        persistState()
+                    }
+                    self.coreStatus = .running(proxyPort: targetPort, controllerPort: creds.port, privileged: true)
+                    appendLocalLog(
+                        level: "info",
+                        message: "Mihomo \(helperVersion.version) 特权服务已连接 (root · 代理端口 \(targetPort), 控制 127.0.0.1:\(creds.port))"
+                    )
+
+                    var listening = false
+                    for _ in 0..<8 {
+                        if await isActiveCoreListening(on: targetPort) {
+                            listening = true
+                            break
+                        }
+                        try? await Task.sleep(for: .milliseconds(150))
+                    }
+                    if !listening {
+                        for _ in 0..<3 {
+                            try? await helperClient.patchMixedPort(targetPort)
+                            try? await Task.sleep(for: .milliseconds(300))
+                            if await isActiveCoreListening(on: targetPort) {
+                                listening = true
+                                break
+                            }
+                        }
+                    }
+
+                    if !listening {
+                        let detail = await tunHelperManager.lastLogError()
+                        let portErr: String
+                        if let detail, !detail.isEmpty {
+                            portErr = "特权服务 Mihomo 未能监听端口 \(targetPort): \(detail)"
+                        } else {
+                            portErr = "特权服务 Mihomo 未能监听端口 \(targetPort)，请查看 \(TunHelperManager.logFilePath)"
+                        }
+                        errorBanner = portErr
+                        appendLocalLog(level: "error", message: portErr)
+                    } else if settings.systemProxyEnabled {
+                        do {
+                            try await systemProxyManager.enable(
+                                port: targetPort,
+                                bypassDomains: settings.bypassDomains
+                            )
+                            liveSystemProxyStatus = await systemProxyManager.currentStatus()
+                            persistState(proxyOwnedByUs: true)
+                        } catch {
+                            settings.systemProxyEnabled = false
+                            persistState(proxyOwnedByUs: false)
+                            errorBanner = error.localizedDescription
+                        }
+                    }
+
+                    await refreshProxiesAndRules()
+                    startStreams(with: helperClient)
+                    onStatusBarNeedsUpdate?()
+                    return
+                }
+            }
+
+            usingPrivilegedCore = false
+
+            // 2. Fallback to user-mode managed mihomo process.
             // Check if the configured port is actively occupied (brief wait in case a previous proxy is exiting).
             // Never silently mutate `settings.mixedPort` so tools configured for a fixed port (e.g. 7890) don't break.
-            let targetPort = settings.mixedPort
             var portFree = MihomoProcessManager.isLocalPortAvailable(targetPort)
             if !portFree {
                 for _ in 0..<3 {
@@ -441,6 +554,73 @@ public final class AppState {
         portBindRetryTask?.cancel()
         portBindRetryTask = nil
         stopStreams()
+
+        if usingPrivilegedCore, let activeClient = client,
+           let binaryURL = storage.locateMihomoBinary(customPath: settings.customMihomoPath) {
+            isBusyCore = true
+            defer { isBusyCore = false }
+            coreStatus = .starting
+            errorBanner = nil
+            onStatusBarNeedsUpdate?()
+
+            do {
+                let controllerPort = await activeClient.port
+                let controllerSecret = await activeClient.secret
+                let compiled = compileCurrentConfig(controllerPort: controllerPort, controllerSecret: controllerSecret)
+                let candidateURL = try storage.writeValidationConfig(compiled)
+                try await processManager.validateConfig(
+                    binaryURL: binaryURL,
+                    dataDir: storage.baseDirectory,
+                    configURL: candidateURL
+                )
+                try storage.writeRuntimeConfig(compiled)
+                try await tunHelperManager.writeRuntimeConfig(compiled)
+                do {
+                    try await activeClient.restartCore()
+                } catch {
+                    try await activeClient.reloadConfig(path: TunHelperManager.activeConfigPath)
+                }
+
+                var version: MihomoVersion?
+                for _ in 0..<25 {
+                    if let v = try? await activeClient.fetchVersion() {
+                        version = v
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+                if let version {
+                    coreVersion = version.version
+                    coreStatus = .running(proxyPort: settings.mixedPort, controllerPort: controllerPort, privileged: true)
+                    var listening = false
+                    for _ in 0..<8 {
+                        if await isActiveCoreListening(on: settings.mixedPort) {
+                            listening = true
+                            break
+                        }
+                        try? await Task.sleep(for: .milliseconds(150))
+                    }
+                    if listening && settings.systemProxyEnabled {
+                        try? await systemProxyManager.enable(
+                            port: settings.mixedPort,
+                            bypassDomains: settings.bypassDomains
+                        )
+                        liveSystemProxyStatus = await systemProxyManager.currentStatus()
+                    }
+                    await refreshProxiesAndRules()
+                    startStreams(with: activeClient)
+                    onStatusBarNeedsUpdate?()
+                    showToast("特权核心已重启")
+                    return
+                }
+            } catch {
+                appendLocalLog(level: "warning", message: "特权核心重启异常，正在重新连接: \(error.localizedDescription)")
+            }
+            isBusyCore = false
+            await startCore()
+            return
+        }
+
         await processManager.stop()
         client = nil
         coreStatus = .stopped
@@ -453,7 +633,12 @@ public final class AppState {
         portBindRetryTask?.cancel()
         portBindRetryTask = nil
         stopStreams()
-        await processManager.stop()
+        if usingPrivilegedCore {
+            try? await client?.disableListeners()
+            usingPrivilegedCore = false
+        } else {
+            await processManager.stop()
+        }
         client = nil
         coreStatus = .stopped
         traffic = MihomoTraffic()
@@ -479,7 +664,22 @@ public final class AppState {
             SystemProxyManager.disableSync()
             persistState(proxyOwnedByUs: false)
         }
-        MihomoProcessManager.stopSync(pidFileURL: storage.pidFileURL)
+        if usingPrivilegedCore {
+            TunHelperManager.disableListenersSync()
+        } else {
+            MihomoProcessManager.stopSync(pidFileURL: storage.pidFileURL)
+        }
+    }
+
+    private func isActiveCoreListening(on port: Int) async -> Bool {
+        if usingPrivilegedCore {
+            guard let cfg = try? await client?.fetchConfigs(),
+                  cfg.mixedPort == port else {
+                return false
+            }
+            return !MihomoProcessManager.isLocalPortAvailable(port)
+        }
+        return await processManager.isListening(on: port)
     }
 
     public func relaunchApp() {
@@ -547,7 +747,7 @@ public final class AppState {
                 }
 
                 if !status.matches(port: self.settings.mixedPort) {
-                    let listening = await self.processManager.isListening(on: self.settings.mixedPort)
+                    let listening = await self.isActiveCoreListening(on: self.settings.mixedPort)
                     if listening && !self.isBusyProxy && !self.isBusyCore {
                         do {
                             try await self.systemProxyManager.enable(
@@ -595,12 +795,12 @@ public final class AppState {
             errorBanner = "未找到 mihomo 内核，请在「设置」中下载或选择内核文件"
             return
         }
-        guard let port = await processManager.activePort,
-              let secret = await processManager.activeSecret,
-              let client else {
+        guard let client else {
             await startCore()
             return
         }
+        let port = await client.port
+        let secret = await client.secret
 
         do {
             let compiled = compileCurrentConfig(controllerPort: port, controllerSecret: secret)
@@ -611,12 +811,19 @@ public final class AppState {
                 configURL: candidateURL
             )
             try storage.writeRuntimeConfig(compiled)
-            try await client.reloadConfig(path: storage.runtimeConfigURL.path)
-            coreStatus = .running(proxyPort: settings.mixedPort, controllerPort: port)
+            let reloadPath: String
+            if usingPrivilegedCore {
+                try await tunHelperManager.writeRuntimeConfig(compiled)
+                reloadPath = TunHelperManager.activeConfigPath
+            } else {
+                reloadPath = storage.runtimeConfigURL.path
+            }
+            try await client.reloadConfig(path: reloadPath)
+            coreStatus = .running(proxyPort: settings.mixedPort, controllerPort: port, privileged: usingPrivilegedCore)
             errorBanner = nil
 
-            // Confirm our own mihomo PID is still listening on `settings.mixedPort`.
-            if await !processManager.isListening(on: settings.mixedPort) {
+            // Confirm our active core is still listening on `settings.mixedPort`.
+            if await !isActiveCoreListening(on: settings.mixedPort) {
                 await restartCore()
                 return
             }
@@ -644,7 +851,7 @@ public final class AppState {
         }
 
         if newPort == settings.mixedPort {
-            let alreadyListening = await processManager.isListening(on: newPort)
+            let alreadyListening = await isActiveCoreListening(on: newPort)
             if alreadyListening {
                 showToast("当前已监听端口 \(newPort)")
                 return
@@ -660,7 +867,7 @@ public final class AppState {
         persistState()
         await restartCore()
 
-        if await processManager.isListening(on: newPort) {
+        if await isActiveCoreListening(on: newPort) {
             if settings.systemProxyEnabled {
                 isBusyProxy = true
                 defer { isBusyProxy = false }
@@ -702,9 +909,9 @@ public final class AppState {
                 return
             }
 
-            if await !processManager.isListening(on: settings.mixedPort) {
+            if await !isActiveCoreListening(on: settings.mixedPort) {
                 await restartCore()
-                if await !processManager.isListening(on: settings.mixedPort) {
+                if await !isActiveCoreListening(on: settings.mixedPort) {
                     errorBanner = "SwiftClash 未能监听端口 \(settings.mixedPort)（可能被其他程序占用），已阻止开启系统代理以免断网"
                     return
                 }
@@ -746,7 +953,7 @@ public final class AppState {
         defer { isTestingConnectivity = false }
 
         let port = settings.mixedPort
-        guard await processManager.isListening(on: port) else {
+        guard await isActiveCoreListening(on: port) else {
             errorBanner = "SwiftClash 未在端口 \(port) 监听，无法测试连通性"
             return
         }
@@ -784,64 +991,119 @@ public final class AppState {
         }
     }
 
-    public func toggleTun() async {
-        let target = !settings.tunEnabled
-        tunHelperStatus = await tunHelperManager.status()
+    public func installAndEnablePrivilegedCore(enableTun: Bool? = nil) async {
+        guard !isManagingHelper, !isBusyCore else { return }
+        guard let binaryURL = storage.locateMihomoBinary(customPath: settings.customMihomoPath) else {
+            errorBanner = "未找到 mihomo 二进制文件，无法安装特权服务"
+            return
+        }
 
-        if target {
-            guard let binaryURL = storage.locateMihomoBinary(customPath: settings.customMihomoPath) else {
-                errorBanner = "未找到 mihomo 二进制文件，无法启用 TUN"
-                return
+        isManagingHelper = true
+        defer { isManagingHelper = false }
+
+        let previousTun = settings.tunEnabled
+        if let enableTun {
+            settings.tunEnabled = enableTun
+        }
+
+        do {
+            storage.seedGeoDatabasesIfMissing()
+            let creds: PrivilegedHelperCredentials
+            if let existing = await tunHelperManager.loadCredentials() {
+                creds = existing
+            } else {
+                let controllerPort: Int
+                if MihomoProcessManager.isLocalPortAvailable(19097) {
+                    controllerPort = 19097
+                } else {
+                    controllerPort = try MihomoProcessManager.findFreeLocalPort()
+                }
+                creds = PrivilegedHelperCredentials(
+                    port: controllerPort,
+                    secret: MihomoProcessManager.generateRandomSecret()
+                )
             }
-            settings.tunEnabled = true
-            persistState()
-            let compiled = compileCurrentConfig(
-                controllerPort: await processManager.activePort ?? 19090,
-                controllerSecret: await processManager.activeSecret ?? MihomoProcessManager.generateRandomSecret()
+
+            let compiled = compileCurrentConfig(controllerPort: creds.port, controllerSecret: creds.secret)
+            let candidateURL = try storage.writeValidationConfig(compiled)
+            try await processManager.validateConfig(
+                binaryURL: binaryURL,
+                dataDir: storage.baseDirectory,
+                configURL: candidateURL
             )
-            do {
-                let candidateURL = try storage.writeValidationConfig(compiled)
-                try await processManager.validateConfig(
-                    binaryURL: binaryURL,
-                    dataDir: storage.baseDirectory,
-                    configURL: candidateURL
-                )
-                try storage.writeRuntimeConfig(compiled)
-                try await tunHelperManager.installAndStart(
-                    binaryURL: binaryURL,
-                    configURL: storage.runtimeConfigURL
-                )
-                tunHelperStatus = await tunHelperManager.status()
-                showToast("TUN 模式已通过 Helper 启动")
-            } catch {
-                settings.tunEnabled = false
-                persistState()
-                errorBanner = error.localizedDescription
-            }
-        } else {
-            settings.tunEnabled = false
+
+            stopStreams()
+            await processManager.stop()
+            usingPrivilegedCore = false
+
+            try await tunHelperManager.installAndStart(
+                binaryURL: binaryURL,
+                initialConfigYAML: compiled,
+                credentials: creds,
+                userDataDir: storage.baseDirectory,
+                scratchDir: storage.baseDirectory
+            )
+
+            settings.privilegedCoreEnabled = true
             persistState()
-            do {
-                try await tunHelperManager.stop()
-                tunHelperStatus = await tunHelperManager.status()
-                showToast("TUN 模式已关闭")
-            } catch {
-                errorBanner = error.localizedDescription
-            }
+            tunHelperStatus = await tunHelperManager.status()
+            await startCore()
+            showToast(enableTun == true ? "特权核心与 TUN 已启用" : "特权核心服务已启用")
+        } catch {
+            settings.tunEnabled = previousTun
+            persistState()
+            errorBanner = error.localizedDescription
+            appendLocalLog(level: "error", message: error.localizedDescription)
+            await startCore()
         }
         onStatusBarNeedsUpdate?()
     }
 
-    public func uninstallTunHelper() async {
-        do {
-            try await tunHelperManager.uninstall()
+    public func toggleTun() async {
+        guard !isManagingHelper else { return }
+        let target = !settings.tunEnabled
+
+        if usingPrivilegedCore {
+            settings.tunEnabled = target
+            persistState()
+            await applyConfigAndReload()
+            if errorBanner == nil {
+                showToast(target ? "TUN 模式已开启（免密热切换）" : "TUN 模式已关闭")
+            }
+            onStatusBarNeedsUpdate?()
+            return
+        }
+
+        if target {
+            await installAndEnablePrivilegedCore(enableTun: true)
+        } else {
             settings.tunEnabled = false
             persistState()
-            tunHelperStatus = await tunHelperManager.status()
-            showToast("已卸载 TUN Helper")
+            showToast("TUN 模式已关闭")
+            onStatusBarNeedsUpdate?()
+        }
+    }
+
+    public func uninstallTunHelper() async {
+        guard !isManagingHelper else { return }
+        isManagingHelper = true
+        defer { isManagingHelper = false }
+
+        do {
+            stopStreams()
+            try await tunHelperManager.uninstall()
+            usingPrivilegedCore = false
+            settings.privilegedCoreEnabled = false
+            settings.tunEnabled = false
+            client = nil
+            tunHelperStatus = .notInstalled
+            persistState()
+            await startCore()
+            showToast("已卸载特权服务，已切回非 root 模式")
         } catch {
             errorBanner = error.localizedDescription
         }
+        onStatusBarNeedsUpdate?()
     }
 
     // MARK: - Proxies & Delay Testing

@@ -174,13 +174,15 @@ struct PopoverView: View {
 
             toggleCard(
                 title: "TUN 模式",
-                subtitle: state.settings.tunEnabled ? state.settings.tunStack.rawValue : "接管全局流量",
+                subtitle: state.isManagingHelper ? "授权中..." : (state.settings.tunEnabled ? state.settings.tunStack.rawValue : "接管全局流量"),
                 icon: "shield.lefthalf.filled",
                 isOn: state.settings.tunEnabled,
                 accent: .purple
             ) {
+                guard !state.isManagingHelper else { return }
                 Task { await state.toggleTun() }
             }
+            .disabled(state.isManagingHelper)
         }
     }
 

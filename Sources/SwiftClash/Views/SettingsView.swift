@@ -191,20 +191,39 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - TUN Helper
+    // MARK: - Privileged Core & TUN Helper
 
     private var tunSection: some View {
-        Section("TUN 模式 (Privileged Helper)") {
-            LabeledContent("Helper 状态") {
-                Text(state.tunHelperStatus.displayName)
-                    .foregroundStyle(state.tunHelperStatus == .installedRunning ? .green : .secondary)
+        Section("特权核心服务与 TUN（支持进程规则）") {
+            LabeledContent("服务状态") {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(state.usingPrivilegedCore ? Color.green : (state.tunHelperStatus == .installedRunning ? Color.orange : Color.secondary))
+                        .frame(width: 8, height: 8)
+                    Text(state.tunHelperStatus.displayName)
+                        .foregroundStyle(state.usingPrivilegedCore ? .green : .secondary)
+                    if state.usingPrivilegedCore {
+                        Text("· 进程匹配已启用")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
+
+            Toggle("启用 TUN 模式（接管全局流量）", isOn: Binding(
+                get: { state.settings.tunEnabled },
+                set: { _ in Task { await state.toggleTun() } }
+            ))
+            .disabled(state.isManagingHelper)
 
             Picker("TUN 协议栈", selection: Binding(
                 get: { state.settings.tunStack },
                 set: { newVal in
                     state.settings.tunStack = newVal
                     state.persistState()
+                    if state.settings.tunEnabled {
+                        Task { await state.applyConfigAndReload() }
+                    }
                 }
             )) {
                 ForEach(TunStack.allCases) { stack in
@@ -217,6 +236,9 @@ struct SettingsView: View {
                 set: { newVal in
                     state.settings.dnsMode = newVal
                     state.persistState()
+                    if state.settings.tunEnabled {
+                        Task { await state.applyConfigAndReload() }
+                    }
                 }
             )) {
                 ForEach(DnsMode.allCases) { mode in
@@ -225,16 +247,40 @@ struct SettingsView: View {
             }
 
             HStack {
-                Button(state.settings.tunEnabled ? "关闭 TUN" : "启用 / 安装 TUN Helper") {
-                    Task { await state.toggleTun() }
+                if state.usingPrivilegedCore {
+                    Button {
+                        Task { await state.installAndEnablePrivilegedCore(enableTun: nil) }
+                    } label: {
+                        if state.isManagingHelper {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("更新特权内核")
+                        }
+                    }
+                    .disabled(state.isManagingHelper)
+                } else {
+                    Button {
+                        Task { await state.installAndEnablePrivilegedCore(enableTun: nil) }
+                    } label: {
+                        if state.isManagingHelper {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("安装并启用特权服务", systemImage: "lock.shield")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(state.isManagingHelper || state.binaryPath == nil)
                 }
+
                 if state.tunHelperStatus != .notInstalled {
-                    Button("卸载 Helper", role: .destructive) {
+                    Button("卸载特权服务", role: .destructive) {
                         Task { await state.uninstallTunHelper() }
                     }
+                    .disabled(state.isManagingHelper)
                 }
             }
-            Text("无需 $99 Apple 开发者账号：首次启用 TUN 时通过系统密码/Touch ID 安装轻量 LaunchDaemon。")
+
+            Text("仅首次安装需要输入一次系统密码 / Touch ID。启用后重启、换端口、热重载与开关 TUN 均无需再输密码，并完整恢复 macOS 27+ 的 PROCESS-NAME（如 Antigravity / language_server）进程分流规则。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
