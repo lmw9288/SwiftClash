@@ -5,10 +5,16 @@ struct ProxiesView: View {
     @Bindable var state: AppState
     @State private var searchText = ""
     @State private var sortByDelay = false
+    @State private var expandedGroups: Set<String> = []
+    @State private var initializedExpansion = false
 
     private let columns = [
         GridItem(.adaptive(minimum: 185, maximum: 260), spacing: 10)
     ]
+
+    private var allFilteredExpanded: Bool {
+        !filteredGroupNames.isEmpty && filteredGroupNames.allSatisfy { expandedGroups.contains($0) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,6 +27,24 @@ struct ProxiesView: View {
                     .toggleStyle(.checkbox)
 
                 Spacer()
+
+                if !state.orderedGroupNames.isEmpty {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            if allFilteredExpanded {
+                                expandedGroups.removeAll()
+                            } else {
+                                expandedGroups.formUnion(filteredGroupNames)
+                            }
+                        }
+                    } label: {
+                        Label(
+                            allFilteredExpanded ? "全部折叠" : "全部展开",
+                            systemImage: allFilteredExpanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
+                        )
+                    }
+                    .controlSize(.small)
+                }
 
                 Button {
                     Task { await state.refreshProxiesAndRules() }
@@ -36,7 +60,7 @@ struct ProxiesView: View {
                 emptyStateView
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(filteredGroupNames, id: \.self) { groupName in
                             if let group = state.proxyNodes[groupName] {
                                 groupSection(group)
@@ -45,6 +69,26 @@ struct ProxiesView: View {
                     }
                     .padding(14)
                 }
+            }
+        }
+        .onAppear {
+            initializeExpansionIfNeeded()
+        }
+        .onChange(of: state.orderedGroupNames) { _, _ in
+            initializeExpansionIfNeeded()
+        }
+    }
+
+    private func initializeExpansionIfNeeded() {
+        guard !initializedExpansion, !state.orderedGroupNames.isEmpty else { return }
+        initializedExpansion = true
+        if let first = state.orderedGroupNames.first {
+            expandedGroups.insert(first)
+        }
+        for name in state.orderedGroupNames where name != "GLOBAL" {
+            let count = state.proxyNodes[name]?.all?.count ?? 0
+            if count > 0 && count <= 8 {
+                expandedGroups.insert(name)
             }
         }
     }
@@ -117,23 +161,49 @@ struct ProxiesView: View {
     private func groupSection(_ group: MihomoProxyNode) -> some View {
         let isTesting = state.isTestingGroup.contains(group.name)
         let members = filteredMembers(for: group)
+        let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isExpanded = isSearching || expandedGroups.contains(group.name)
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Text(group.name)
-                    .font(.title3.weight(.semibold))
-                Text(group.type)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.secondary.opacity(0.14)))
-                if let now = group.now {
-                    Text("当前: \(now)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        if expandedGroups.contains(group.name) {
+                            expandedGroups.remove(group.name)
+                        } else {
+                            expandedGroups.insert(group.name)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12)
+                        Text(group.name)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(group.type)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                        Text("\(members.count) 节点")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        if let now = group.now {
+                            Text("当前: \(now)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                    }
+                    .contentShape(Rectangle())
                 }
-                Spacer()
+                .buttonStyle(.plain)
+
                 Button {
                     Task { await state.testGroupDelay(group: group.name) }
                 } label: {
@@ -146,24 +216,34 @@ struct ProxiesView: View {
                 .controlSize(.small)
                 .disabled(isTesting)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
 
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(members, id: \.self) { memberName in
-                    let node = state.proxyNodes[memberName]
-                    let isSelected = group.now == memberName
-                    nodeCard(
-                        name: memberName,
-                        type: node?.type ?? "",
-                        delay: node?.latestDelay,
-                        alive: node?.alive,
-                        isSelected: isSelected,
-                        selectable: group.isSelectable
-                    ) {
-                        Task { await state.selectProxy(group: group.name, node: memberName) }
+            if isExpanded {
+                Divider().padding(.horizontal, 12)
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(members, id: \.self) { memberName in
+                        let node = state.proxyNodes[memberName]
+                        let isSelected = group.now == memberName
+                        nodeCard(
+                            name: memberName,
+                            type: node?.type ?? "",
+                            delay: node?.latestDelay,
+                            alive: node?.alive,
+                            isSelected: isSelected,
+                            selectable: group.isSelectable
+                        ) {
+                            Task { await state.selectProxy(group: group.name, node: memberName) }
+                        }
                     }
                 }
+                .padding(12)
             }
         }
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color.secondary.opacity(0.05))
+        )
     }
 
     private func filteredMembers(for group: MihomoProxyNode) -> [String] {
