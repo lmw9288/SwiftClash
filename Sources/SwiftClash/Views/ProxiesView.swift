@@ -7,8 +7,12 @@ struct ProxiesView: View {
     @FocusState private var isSearchFocused: Bool
     @State private var highlightedNodeKey: String?
 
-    private let columns = [
+    private let gridColumns = [
         GridItem(.adaptive(minimum: 195, maximum: 270), spacing: 10)
+    ]
+
+    private let compactColumns = [
+        GridItem(.adaptive(minimum: 270, maximum: 520), spacing: 8)
     ]
 
     private var sortByDelay: Bool { state.settings.sortProxiesByDelay }
@@ -21,6 +25,9 @@ struct ProxiesView: View {
     private var visibleBaseGroupNames: [String] {
         state.orderedGroupNames.filter { name in
             if name == "GLOBAL" && state.settings.mode != .global {
+                return false
+            }
+            if state.settings.hideReadOnlyGroups, name != "GLOBAL", state.proxyNodes[name]?.isSelectable == false {
                 return false
             }
             return true
@@ -64,6 +71,20 @@ struct ProxiesView: View {
 
                     Spacer(minLength: 6)
 
+                    Picker("视图", selection: Binding(
+                        get: { state.settings.proxyViewStyle },
+                        set: { state.setProxyViewStyle($0) }
+                    )) {
+                        Image(systemName: "list.bullet").tag(ProxyViewStyle.compact)
+                            .help("紧凑列表视图")
+                        Image(systemName: "square.grid.2x2").tag(ProxyViewStyle.grid)
+                            .help("卡片网格视图")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 68)
+                    .help("切换紧凑列表 / 卡片网格")
+
                     Menu {
                         Toggle("按延迟排序", isOn: Binding(
                             get: { state.settings.sortProxiesByDelay },
@@ -77,7 +98,15 @@ struct ProxiesView: View {
                             get: { state.settings.hideInfoNodes },
                             set: { state.setHideInfoNodes($0) }
                         ))
+                        Toggle("隐藏只读自动组", isOn: Binding(
+                            get: { state.settings.hideReadOnlyGroups },
+                            set: { state.setHideReadOnlyGroups($0) }
+                        ))
                         Divider()
+                        Toggle("自动故障切换（优先同地区）", isOn: Binding(
+                            get: { state.settings.autoFailoverEnabled },
+                            set: { state.setAutoFailoverEnabled($0) }
+                        ))
                         Toggle("切节点自动断开旧连接", isOn: Binding(
                             get: { state.settings.closeConnectionsOnProxySwitch },
                             set: { state.setCloseConnectionsOnProxySwitch($0) }
@@ -217,6 +246,10 @@ struct ProxiesView: View {
                 DelayBadge(delay: leaf.latestDelay, alive: leaf.alive)
             }
 
+            if state.settings.autoFailoverEnabled {
+                SCBadgePill(text: "自动容灾", color: .green)
+            }
+
             if canTestActive {
                 Button {
                     Task { await state.testSingleProxyDelay(name: activeName) }
@@ -261,14 +294,29 @@ struct ProxiesView: View {
 
             Divider().frame(height: 12)
 
-            Button {
-                Task { await state.selectFastestProxy(in: groupName) }
+            Menu {
+                Button {
+                    Task { await state.selectFastestProxy(in: groupName, region: nil) }
+                } label: {
+                    Label("全局最快", systemImage: "globe")
+                }
+                let currentRegion = ProxyRegionClassifier.classify(activeName)
+                if currentRegion != .other {
+                    Button {
+                        Task { await state.selectFastestProxy(in: groupName, region: currentRegion) }
+                    } label: {
+                        Label("同区最快（\(currentRegion.flag) \(currentRegion.displayName)）", systemImage: "location")
+                    }
+                }
             } label: {
                 Label("选最快", systemImage: "gauge.with.dots.needle.67percent")
                     .font(.caption2.weight(.medium))
+            } primaryAction: {
+                Task { await state.selectFastestProxy(in: groupName, region: nil) }
             }
-            .buttonStyle(.borderless)
-            .help("在「\(groupName)」中自动切换到延迟最低的可用节点")
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("点击切换全局最快；点下拉箭头可选择同地区最快")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -606,38 +654,67 @@ struct ProxiesView: View {
                         .foregroundStyle(.secondary)
                         .padding(14)
                 } else {
-                    LazyVGrid(columns: columns, spacing: 10) {
+                    let isCompact = state.settings.proxyViewStyle == .compact
+                    LazyVGrid(columns: isCompact ? compactColumns : gridColumns, spacing: isCompact ? 6 : 10) {
                         ForEach(members, id: \.self) { memberName in
                             let cardKey = "\(group.name)::\(memberName)"
                             let node = state.proxyNodes[memberName]
                             let leaf = node?.isGroup == true
                                 ? ProxyChainResolver.resolveLeafNode(for: memberName, in: state.proxyNodes)
                                 : node
-                            ProxyNodeCard(
-                                name: memberName,
-                                type: node?.type ?? "",
-                                nestedLeafName: (node?.isGroup == true && leaf?.name != memberName) ? leaf?.name : nil,
-                                delay: leaf?.latestDelay,
-                                alive: leaf?.alive,
-                                isSelected: group.now == memberName,
-                                isHighlighted: highlightedNodeKey == cardKey,
-                                isTesting: state.isTestingNodes.contains(memberName),
-                                isFavorite: state.isFavoriteProxy(memberName),
-                                selectable: group.isSelectable,
-                                onSelect: {
-                                    Task { await state.selectProxy(group: group.name, node: memberName) }
-                                },
-                                onSelectAndClose: {
-                                    Task { await state.selectProxy(group: group.name, node: memberName, forceCloseConnections: true) }
-                                },
-                                onTestDelay: {
-                                    Task { await state.testSingleProxyDelay(name: memberName) }
-                                },
-                                onToggleFavorite: {
-                                    state.toggleFavoriteProxy(memberName)
-                                }
-                            )
-                            .id(cardKey)
+                            if isCompact {
+                                ProxyCompactRow(
+                                    name: memberName,
+                                    type: node?.type ?? "",
+                                    nestedLeafName: (node?.isGroup == true && leaf?.name != memberName) ? leaf?.name : nil,
+                                    delay: leaf?.latestDelay,
+                                    alive: leaf?.alive,
+                                    isSelected: group.now == memberName,
+                                    isHighlighted: highlightedNodeKey == cardKey,
+                                    isTesting: state.isTestingNodes.contains(memberName),
+                                    isFavorite: state.isFavoriteProxy(memberName),
+                                    selectable: group.isSelectable,
+                                    onSelect: {
+                                        Task { await state.selectProxy(group: group.name, node: memberName) }
+                                    },
+                                    onSelectAndClose: {
+                                        Task { await state.selectProxy(group: group.name, node: memberName, forceCloseConnections: true) }
+                                    },
+                                    onTestDelay: {
+                                        Task { await state.testSingleProxyDelay(name: memberName) }
+                                    },
+                                    onToggleFavorite: {
+                                        state.toggleFavoriteProxy(memberName)
+                                    }
+                                )
+                                .id(cardKey)
+                            } else {
+                                ProxyNodeCard(
+                                    name: memberName,
+                                    type: node?.type ?? "",
+                                    nestedLeafName: (node?.isGroup == true && leaf?.name != memberName) ? leaf?.name : nil,
+                                    delay: leaf?.latestDelay,
+                                    alive: leaf?.alive,
+                                    isSelected: group.now == memberName,
+                                    isHighlighted: highlightedNodeKey == cardKey,
+                                    isTesting: state.isTestingNodes.contains(memberName),
+                                    isFavorite: state.isFavoriteProxy(memberName),
+                                    selectable: group.isSelectable,
+                                    onSelect: {
+                                        Task { await state.selectProxy(group: group.name, node: memberName) }
+                                    },
+                                    onSelectAndClose: {
+                                        Task { await state.selectProxy(group: group.name, node: memberName, forceCloseConnections: true) }
+                                    },
+                                    onTestDelay: {
+                                        Task { await state.testSingleProxyDelay(name: memberName) }
+                                    },
+                                    onToggleFavorite: {
+                                        state.toggleFavoriteProxy(memberName)
+                                    }
+                                )
+                                .id(cardKey)
+                            }
                         }
                     }
                     .padding(12)
@@ -839,5 +916,123 @@ private struct ProxyNodeCard: View {
             return Color.accentColor.opacity(0.55)
         }
         return isHovered ? Color.secondary.opacity(0.28) : SCTheme.hairline
+    }
+}
+
+private struct ProxyCompactRow: View {
+    let name: String
+    let type: String
+    let nestedLeafName: String?
+    let delay: Int?
+    let alive: Bool?
+    let isSelected: Bool
+    let isHighlighted: Bool
+    let isTesting: Bool
+    let isFavorite: Bool
+    let selectable: Bool
+    let onSelect: () -> Void
+    let onSelectAndClose: () -> Void
+    let onTestDelay: () -> Void
+    let onToggleFavorite: () -> Void
+
+    @State private var isHovered = false
+
+    private var canTestDelay: Bool {
+        name != "DIRECT" && name != "REJECT"
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button {
+                if selectable { onSelect() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(selectable ? 0.35 : 0.18))
+                    Text(ProxyRegionClassifier.displayNameWithFlag(name))
+                        .font(.callout.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let nestedLeafName {
+                        Text("→ \(nestedLeafName)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else if !type.isEmpty && type.lowercased() != "selector" {
+                        Text(type)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 2)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if canTestDelay && (isFavorite || isHovered) {
+                Button(action: onToggleFavorite) {
+                    Image(systemName: isFavorite ? "star.fill" : "star")
+                        .font(.caption2)
+                        .foregroundStyle(isFavorite ? Color.yellow : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(isFavorite ? "取消收藏" : "收藏此节点")
+            }
+
+            if isTesting {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(minWidth: 42, alignment: .trailing)
+            } else if canTestDelay {
+                Button(action: onTestDelay) {
+                    if delay != nil || alive == false {
+                        DelayBadge(delay: delay, alive: alive)
+                    } else if isHovered {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("—")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .frame(minWidth: 42, alignment: .trailing)
+                .contentShape(Rectangle())
+                .help("单独测速此节点")
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 34)
+        .background(
+            RoundedRectangle(cornerRadius: SCTheme.controlRadius)
+                .fill(isHighlighted ? Color.accentColor.opacity(0.24) : (isSelected ? Color.accentColor.opacity(isHovered ? 0.18 : 0.12) : (isHovered ? SCTheme.elevatedSurface : SCTheme.subtleSurface)))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: SCTheme.controlRadius)
+                .strokeBorder(isHighlighted ? Color.accentColor : (isSelected ? Color.accentColor.opacity(0.5) : (isHovered ? Color.secondary.opacity(0.26) : SCTheme.hairline)), lineWidth: isHighlighted ? 1.8 : 0.75)
+        )
+        .opacity((selectable || isSelected) ? 1.0 : 0.78)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .contextMenu {
+            if selectable {
+                Button("切换到此节点", action: onSelect)
+                Button("切换并断开该组旧连接", action: onSelectAndClose)
+            }
+            if canTestDelay {
+                Button(isFavorite ? "取消收藏" : "收藏节点", action: onToggleFavorite)
+                Button("单独测速", action: onTestDelay)
+            }
+            Divider()
+            Button("复制节点名称") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(name, forType: .string)
+            }
+        }
     }
 }
