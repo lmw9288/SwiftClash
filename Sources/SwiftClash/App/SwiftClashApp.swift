@@ -177,16 +177,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
-        // Navigate Menu (Cmd+1~6 tab switching + quick actions)
+        // Navigate Menu (Cmd+1~7 tab switching + quick actions)
         let navMenuItem = NSMenuItem()
         let navMenu = NSMenu(title: "前往")
         let tabs: [(DashboardTab, String)] = [
             (.proxies, "1"),
-            (.connections, "2"),
-            (.rules, "3"),
-            (.profiles, "4"),
-            (.logs, "5"),
-            (.settings, "6")
+            (.usage, "2"),
+            (.connections, "3"),
+            (.rules, "4"),
+            (.profiles, "5"),
+            (.logs, "6"),
+            (.settings, "7")
         ]
         for (tab, key) in tabs {
             let item = NSMenuItem(title: tab.title, action: #selector(switchTabFromMenu(_:)), keyEquivalent: key)

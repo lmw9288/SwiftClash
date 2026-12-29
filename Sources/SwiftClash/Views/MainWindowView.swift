@@ -3,6 +3,7 @@ import SwiftUI
 
 public enum DashboardTab: String, CaseIterable, Identifiable, Sendable {
     case proxies
+    case usage
     case connections
     case rules
     case profiles
@@ -14,6 +15,7 @@ public enum DashboardTab: String, CaseIterable, Identifiable, Sendable {
     public var title: String {
         switch self {
         case .proxies: return "节点"
+        case .usage: return "用量"
         case .connections: return "连接"
         case .rules: return "规则"
         case .profiles: return "订阅"
@@ -25,6 +27,7 @@ public enum DashboardTab: String, CaseIterable, Identifiable, Sendable {
     public var icon: String {
         switch self {
         case .proxies: return "globe.asia.australia"
+        case .usage: return "chart.bar.xaxis"
         case .connections: return "arrow.left.arrow.right.circle"
         case .rules: return "line.3.horizontal.decrease.circle"
         case .profiles: return "doc.text"
@@ -104,6 +107,7 @@ struct MainWindowView: View {
                 Group {
                     switch state.selectedTab {
                     case .proxies: ProxiesView(state: state)
+                    case .usage: UsageView(state: state)
                     case .connections: ConnectionsView(state: state)
                     case .rules: RulesView(state: state)
                     case .profiles: ProfilesView(state: state)

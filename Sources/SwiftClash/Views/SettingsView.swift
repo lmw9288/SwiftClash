@@ -368,7 +368,7 @@ struct SettingsView: View {
             shortcutRow("⌃⌥M", desc: "全局循环切换模式（规则 / 全局 / 直连）")
             shortcutRow("⌃⌥S", desc: "全局唤起或隐藏主窗口")
             shortcutRow("⌥ + 左键顶栏图标", desc: "直接切换系统代理（不打开弹窗）")
-            shortcutRow("⌘1 ~ ⌘6", desc: "切换侧边栏页面")
+            shortcutRow("⌘1 ~ ⌘7", desc: "切换侧边栏页面")
             shortcutRow("⌘F", desc: "聚焦当前页面搜索框")
             shortcutRow("⌘⇧P / ⌘⇧T / ⌘⇧I", desc: "切换系统代理 / 全部测速 / 查询出口 IP")
         }
