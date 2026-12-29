@@ -130,6 +130,11 @@ public final class AppState {
     public var logMinLevel: LogLevel = .debug
     public var logRouteFilterRaw: String = "all"
 
+    public var connectionViewModeRaw: String = "detail"
+    public var isRunningDiagnostics: Bool = false
+    public var diagnosticResults: [DiagnosticCheckItem] = []
+    public var showDiagnosticsSheet: Bool = false
+
     // MARK: - Dependencies
     public let storage = AppStorage()
     private let processManager: MihomoProcessManager
@@ -143,6 +148,8 @@ public final class AppState {
     private var portBindRetryTask: Task<Void, Never>?
     private var profileAutoUpdateTask: Task<Void, Never>?
     private var exitIPRefreshTask: Task<Void, Never>?
+    private var failoverTask: Task<Void, Never>?
+    private var consecutiveFailoverMisses: Int = 0
     private var toastClearTask: Task<Void, Never>?
     private var pendingCrashProxyCleanup = false
     private var lastConnectionsUpdate = Date.distantPast
@@ -164,6 +171,7 @@ public final class AppState {
     public var onStatusBarNeedsUpdate: (() -> Void)?
     public var onOpenMainWindow: ((DashboardTab?) -> Void)?
     public var onActivationPolicyNeedsUpdate: (() -> Void)?
+    public var onGlobalHotkeysNeedsUpdate: (() -> Void)?
 
     public init() {
         self.processManager = MihomoProcessManager(pidFileURL: storage.pidFileURL)
@@ -395,6 +403,7 @@ public final class AppState {
                     if listening {
                         scheduleSilentExitIPRefresh()
                     }
+                    startFailoverWatchdogIfEnabled()
                     startStreams(with: helperClient)
                     onStatusBarNeedsUpdate?()
                     return
@@ -614,6 +623,7 @@ public final class AppState {
             if listening {
                 scheduleSilentExitIPRefresh()
             }
+            startFailoverWatchdogIfEnabled()
             startStreams(with: apiClient)
             onStatusBarNeedsUpdate?()
         } catch {
@@ -709,6 +719,9 @@ public final class AppState {
         portBindRetryTask = nil
         exitIPRefreshTask?.cancel()
         exitIPRefreshTask = nil
+        failoverTask?.cancel()
+        failoverTask = nil
+        consecutiveFailoverMisses = 0
         stopStreams()
         if usingPrivilegedCore {
             try? await client?.disableListeners()
@@ -739,6 +752,8 @@ public final class AppState {
         profileAutoUpdateTask = nil
         exitIPRefreshTask?.cancel()
         exitIPRefreshTask = nil
+        failoverTask?.cancel()
+        failoverTask = nil
         stopStreams()
         networkMonitor.stop()
         if settings.systemProxyEnabled {
@@ -976,6 +991,16 @@ public final class AppState {
                 errorBanner = error.localizedDescription
             }
         }
+    }
+
+    public func cycleMode() async {
+        let next: ProxyMode
+        switch settings.mode {
+        case .rule: next = .global
+        case .global: next = .direct
+        case .direct: next = .rule
+        }
+        await switchMode(next)
     }
 
     public func toggleSystemProxy() async {
@@ -1518,6 +1543,234 @@ public final class AppState {
         searchFocusTick += 1
     }
 
+    public func setProxyViewStyle(_ style: ProxyViewStyle) {
+        settings.proxyViewStyle = style
+        persistState()
+    }
+
+    public func setHideReadOnlyGroups(_ enabled: Bool) {
+        settings.hideReadOnlyGroups = enabled
+        persistState()
+    }
+
+    public func setAutoFailoverEnabled(_ enabled: Bool) {
+        settings.autoFailoverEnabled = enabled
+        persistState()
+        if enabled {
+            startFailoverWatchdogIfEnabled()
+            showToast("已开启节点无响应自动故障切换")
+        } else {
+            failoverTask?.cancel()
+            failoverTask = nil
+            consecutiveFailoverMisses = 0
+            showToast("已关闭自动故障切换")
+        }
+    }
+
+    public func setGlobalHotkeysEnabled(_ enabled: Bool) {
+        settings.globalHotkeysEnabled = enabled
+        persistState()
+        onGlobalHotkeysNeedsUpdate?()
+        showToast(enabled ? "已开启全局快捷键" : "已关闭全局快捷键")
+    }
+
+    private func startFailoverWatchdogIfEnabled() {
+        failoverTask?.cancel()
+        failoverTask = nil
+        consecutiveFailoverMisses = 0
+        guard settings.autoFailoverEnabled, coreStatus.isRunning else { return }
+
+        failoverTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(45))
+                guard !Task.isCancelled, let self, !self.isShuttingDown else { break }
+                guard self.settings.autoFailoverEnabled,
+                      self.coreStatus.isRunning,
+                      self.settings.mode != .direct,
+                      let client = self.client else { continue }
+                guard let groupName = self.orderedGroupNames.first(where: { $0 != "GLOBAL" && (self.proxyNodes[$0]?.isSelectable ?? false) }),
+                      let group = self.proxyNodes[groupName],
+                      let currentName = group.now,
+                      currentName != "DIRECT",
+                      currentName != "REJECT" else { continue }
+
+                let leaf = ProxyChainResolver.resolveLeafNode(for: currentName, in: self.proxyNodes)
+                let probeName = leaf?.name ?? currentName
+                guard probeName != "DIRECT", probeName != "REJECT" else { continue }
+
+                do {
+                    _ = try await client.testProxyDelay(
+                        name: probeName,
+                        testURL: self.settings.delayTestURL,
+                        timeoutMs: min(4000, self.settings.delayTestTimeoutMs)
+                    )
+                    self.consecutiveFailoverMisses = 0
+                } catch {
+                    self.consecutiveFailoverMisses += 1
+                    guard self.consecutiveFailoverMisses >= 2 else { continue }
+                    self.consecutiveFailoverMisses = 0
+
+                    let currentRegion = ProxyRegionClassifier.classify(probeName)
+                    await self.testGroupDelay(group: groupName)
+                    let candidates = (self.proxyNodes[groupName]?.all ?? []).compactMap { name -> (name: String, delay: Int, region: ProxyRegion)? in
+                        guard name != currentName, name != "DIRECT", name != "REJECT" else { return nil }
+                        if self.settings.hideInfoNodes && ProxyNodeClassifier.isInfoNode(name) { return nil }
+                        let node = self.proxyNodes[name]
+                        let targetLeaf = node?.isGroup == true
+                            ? ProxyChainResolver.resolveLeafNode(for: name, in: self.proxyNodes)
+                            : node
+                        guard let delay = targetLeaf?.latestDelay, delay > 0 else { return nil }
+                        return (name, delay, ProxyRegionClassifier.classify(targetLeaf?.name ?? name))
+                    }
+                    let sameRegionBest = currentRegion == .other ? nil : candidates.filter { $0.region == currentRegion }.min(by: { $0.delay < $1.delay })
+                    guard let best = sameRegionBest ?? candidates.min(by: { $0.delay < $1.delay }) else {
+                        self.appendLocalLog(level: "warning", message: "当前节点 \(probeName) 连续无响应，但未找到可替代的存活节点")
+                        continue
+                    }
+                    await self.selectProxy(group: groupName, node: best.name)
+                    self.appendLocalLog(level: "warning", message: "节点 \(probeName) 连续无响应，已自动切换至 \(best.name) (\(best.delay) ms)")
+                    self.showToast("节点无响应，已自动切换至 \(best.name) (\(best.delay) ms)")
+                }
+            }
+        }
+    }
+
+    public func diagnoseInRuleTester(host: String, process: String = "") {
+        let trimmedHost = host == "-" ? "" : host
+        let trimmedProc = process == "-" ? "" : process
+        ruleTestQuery = trimmedHost
+        ruleTestProcess = trimmedProc
+        liveRuleProbeHost = ""
+        liveRuleProbeRule = ""
+        liveRuleProbeChain = []
+        liveRuleProbeFailed = false
+        selectedTab = .rules
+        if !RuleTester.normalizeHost(trimmedHost).isEmpty {
+            let normalized = RuleTester.normalizeHost(trimmedHost)
+            Task { [weak self] in
+                guard let self else { return }
+                if let res = await self.probeRouteLive(urlOrHost: trimmedHost) {
+                    self.liveRuleProbeHost = normalized
+                    self.liveRuleProbeRule = res.rule
+                    self.liveRuleProbeChain = res.chain
+                } else {
+                    self.liveRuleProbeFailed = true
+                }
+            }
+        }
+    }
+
+    public func runNetworkDiagnostics() async {
+        guard !isRunningDiagnostics else { return }
+        isRunningDiagnostics = true
+        showDiagnosticsSheet = true
+        defer { isRunningDiagnostics = false }
+
+        var results: [DiagnosticCheckItem] = []
+        let port = settings.mixedPort
+
+        // 1. Core & listening port
+        let listening = await isActiveCoreListening(on: port)
+        results.append(DiagnosticCheckItem(
+            id: "core",
+            title: "Mihomo 内核与监听端口",
+            passed: coreStatus.isRunning && listening,
+            detail: (coreStatus.isRunning && listening)
+                ? "\(usingPrivilegedCore ? "特权服务 (root)" : "普通模式") · 127.0.0.1:\(port) 正在监听"
+                : (coreStatus.isRunning ? "内核运行中但未监听端口 \(port)" : coreStatus.displayText)
+        ))
+
+        // 2. System proxy alignment
+        let sysStatus = await systemProxyManager.currentStatus()
+        liveSystemProxyStatus = sysStatus
+        let proxyMatched = sysStatus.matches(port: port)
+        results.append(DiagnosticCheckItem(
+            id: "sysproxy",
+            title: "macOS 系统代理状态",
+            passed: proxyMatched || settings.tunEnabled,
+            detail: proxyMatched
+                ? "HTTP / HTTPS 已指向 127.0.0.1:\(port)"
+                : (settings.tunEnabled ? "TUN 模式已接管全局流量" : "未指向 127.0.0.1:\(port)（当前为\(sysStatus.httpEnabled ? "端口 \(sysStatus.httpPort ?? -1)" : "未开启")）")
+        ))
+
+        // 3. Active node delay
+        let primaryGroup = orderedGroupNames.first { $0 != "GLOBAL" && (proxyNodes[$0]?.isSelectable ?? false) }
+        if let primaryGroup, let now = proxyNodes[primaryGroup]?.now, let activeClient = client {
+            let leaf = ProxyChainResolver.resolveLeafNode(for: now, in: proxyNodes)
+            let targetName = leaf?.name ?? now
+            if targetName == "DIRECT" || targetName == "REJECT" {
+                results.append(DiagnosticCheckItem(id: "node", title: "当前选中节点延迟", passed: true, detail: "\(primaryGroup) → \(targetName)（内置规则）"))
+            } else {
+                do {
+                    let delay = try await activeClient.testProxyDelay(
+                        name: targetName,
+                        testURL: settings.delayTestURL,
+                        timeoutMs: settings.delayTestTimeoutMs
+                    )
+                    results.append(DiagnosticCheckItem(id: "node", title: "当前选中节点延迟", passed: delay > 0, detail: "\(targetName) · \(delay) ms"))
+                } catch {
+                    results.append(DiagnosticCheckItem(id: "node", title: "当前选中节点延迟", passed: false, detail: "\(targetName) 测速失败: \(error.localizedDescription)"))
+                }
+            }
+        } else {
+            results.append(DiagnosticCheckItem(id: "node", title: "当前选中节点延迟", passed: false, detail: "未检测到可用策略组或内核未连接"))
+        }
+
+        // 4. Proxy HTTPS connectivity
+        if listening {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 6
+            config.timeoutIntervalForResource = 6
+            config.connectionProxyDictionary = [
+                "HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": port,
+                "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": port
+            ]
+            let session = URLSession(configuration: config)
+            defer { session.invalidateAndCancel() }
+            let start = Date()
+            if let url = URL(string: "https://www.gstatic.com/generate_204"),
+               let (_, resp) = try? await session.data(from: url),
+               let http = resp as? HTTPURLResponse, (200..<400).contains(http.statusCode) {
+                let ms = Int(Date().timeIntervalSince(start) * 1000)
+                results.append(DiagnosticCheckItem(id: "https", title: "代理 HTTPS 连通性", passed: true, detail: "gstatic.com/generate_204 · HTTP \(http.statusCode) (\(ms) ms)"))
+            } else {
+                results.append(DiagnosticCheckItem(id: "https", title: "代理 HTTPS 连通性", passed: false, detail: "经 127.0.0.1:\(port) 访问 gstatic.com 失败或超时"))
+            }
+        } else {
+            results.append(DiagnosticCheckItem(id: "https", title: "代理 HTTPS 连通性", passed: false, detail: "代理端口未监听，跳过测试"))
+        }
+
+        // 5. Exit IP via HTTPS GeoIP
+        await checkExitIP(silent: true)
+        if let info = exitIP {
+            results.append(DiagnosticCheckItem(id: "exitip", title: "出口 IP 与归属地", passed: true, detail: info.displaySummary))
+        } else {
+            results.append(DiagnosticCheckItem(id: "exitip", title: "出口 IP 与归属地", passed: false, detail: "未能获取出口 IP，请检查节点是否可用"))
+        }
+
+        diagnosticResults = results
+    }
+
+    public func runningAppProcessNames() -> [String] {
+        var names = Set<String>()
+        for app in NSWorkspace.shared.runningApplications {
+            if app.activationPolicy == .regular || app.activationPolicy == .accessory {
+                if let exec = app.executableURL?.lastPathComponent, !exec.isEmpty {
+                    names.insert(exec)
+                } else if let localized = app.localizedName, !localized.isEmpty {
+                    names.insert(localized)
+                }
+            }
+        }
+        for conn in connections {
+            let p = conn.displayProcess
+            if p != "-" && !p.isEmpty {
+                names.insert(p)
+            }
+        }
+        return names.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
     // MARK: - Favorites & Select Fastest
 
     public func isFavoriteProxy(_ name: String) -> Bool {
@@ -1535,16 +1788,26 @@ public final class AppState {
         persistState()
     }
 
-    public func selectFastestProxy(in groupName: String) async {
+    public func selectFastestProxy(in groupName: String, region: ProxyRegion? = nil) async {
         guard let group = proxyNodes[groupName], group.isSelectable, let members = group.all, !members.isEmpty else {
             return
         }
         let candidates = members.filter { member in
             guard member != "DIRECT", member != "REJECT" else { return false }
             if settings.hideInfoNodes && ProxyNodeClassifier.isInfoNode(member) { return false }
-            return proxyNodes[member] != nil
+            guard let node = proxyNodes[member] else { return false }
+            if let region {
+                let leafName = node.isGroup ? (ProxyChainResolver.resolveLeafNode(for: member, in: proxyNodes)?.name ?? member) : member
+                if ProxyRegionClassifier.classify(leafName) != region { return false }
+            }
+            return true
         }
-        guard !candidates.isEmpty else { return }
+        guard !candidates.isEmpty else {
+            if let region {
+                showToast("「\(groupName)」中没有\(region.displayName)节点")
+            }
+            return
+        }
 
         let hasCached = candidates.contains { name in
             let leaf = proxyNodes[name]?.isGroup == true
@@ -1565,11 +1828,11 @@ public final class AppState {
         }.min(by: { $0.delay < $1.delay })
 
         guard let best else {
-            showToast("「\(groupName)」暂无可用节点，请先测速")
+            showToast(region.map { "「\(groupName)」暂无可用\($0.displayName)节点，请先测速" } ?? "「\(groupName)」暂无可用节点，请先测速")
             return
         }
         await selectProxy(group: groupName, node: best.name)
-        showToast("已选最快节点: \(best.name) (\(best.delay) ms)")
+        showToast(region.map { "已选\($0.displayName)最快: \(best.name) (\(best.delay) ms)" } ?? "已选最快节点: \(best.name) (\(best.delay) ms)")
     }
 
     // MARK: - Visual Custom Proxy Groups
@@ -1901,6 +2164,47 @@ public final class AppState {
     public func addCustomRule(_ rule: CustomRule) async {
         customRules.insert(rule, at: 0)
         await applyConfigAndReload()
+    }
+
+    public func addBatchCustomRules(_ rules: [CustomRule]) async {
+        guard !rules.isEmpty else { return }
+        var added = 0
+        for rule in rules.reversed() {
+            let duplicate = customRules.contains {
+                $0.type == rule.type && $0.payload.lowercased() == rule.payload.lowercased()
+            }
+            if !duplicate {
+                customRules.insert(rule, at: 0)
+                added += 1
+            }
+        }
+        if added > 0 {
+            showToast("已批量添加 \(added) 条规则")
+            await applyConfigAndReload()
+        } else {
+            showToast("所选规则已全部存在，无需重复添加")
+        }
+    }
+
+    public func applyRuleTemplate(_ template: RuleTemplate) async {
+        let proxyTarget = orderedGroupNames.first { $0 != "GLOBAL" && (proxyNodes[$0]?.isSelectable ?? false) } ?? "PROXY"
+        let templateRules = RuleTemplateCatalog.rules(for: template, proxyTarget: proxyTarget)
+        var added = 0
+        for rule in templateRules.reversed() {
+            let duplicate = customRules.contains {
+                $0.type == rule.type && $0.payload.lowercased() == rule.payload.lowercased()
+            }
+            if !duplicate {
+                customRules.insert(rule, at: 0)
+                added += 1
+            }
+        }
+        if added > 0 {
+            showToast("已应用「\(template.displayName)」（新增 \(added) 条）")
+            await applyConfigAndReload()
+        } else {
+            showToast("「\(template.displayName)」的规则已全部存在")
+        }
     }
 
     public func addQuickRuleFromConnection(
