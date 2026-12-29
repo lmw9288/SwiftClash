@@ -6,6 +6,9 @@ import UniformTypeIdentifiers
 struct ProfilesView: View {
     @Bindable var state: AppState
     @State private var showAddURLSheet = false
+    @State private var editingProfile: Profile?
+    @State private var yamlEditingProfile: Profile?
+    @State private var yamlDraft = ""
     @State private var showRuntimePreview = false
     @State private var runtimePreviewText = ""
 
@@ -58,6 +61,23 @@ struct ProfilesView: View {
         .sheet(isPresented: $showAddURLSheet) {
             AddProfileSheet { name, url in
                 Task { await state.addProfileFromURL(name: name, url: url) }
+            }
+        }
+        .sheet(item: $editingProfile) { profile in
+            EditProfileSheet(profile: profile) { newName, newURL, refreshAfter in
+                Task {
+                    await state.updateProfile(
+                        id: profile.id,
+                        name: newName,
+                        url: newURL,
+                        refreshAfter: refreshAfter
+                    )
+                }
+            }
+        }
+        .sheet(item: $yamlEditingProfile) { profile in
+            EditProfileYAMLSheet(profileName: profile.name, yaml: $yamlDraft) { content in
+                await state.saveProfileYAMLContent(profileId: profile.id, yaml: content)
             }
         }
         .sheet(isPresented: $showRuntimePreview) {
@@ -114,6 +134,23 @@ struct ProfilesView: View {
                     }
                     .controlSize(.small)
                 }
+
+                Button {
+                    editingProfile = profile
+                } label: {
+                    Image(systemName: "pencil")
+                }
+                .buttonStyle(.borderless)
+                .help("编辑名称或订阅链接")
+
+                Button {
+                    yamlDraft = state.loadProfileYAML(for: profile)
+                    yamlEditingProfile = profile
+                } label: {
+                    Image(systemName: "doc.text.magnifyingglass")
+                }
+                .buttonStyle(.borderless)
+                .help("查看 / 编辑原始 YAML")
 
                 Button(role: .destructive) {
                     Task { await state.deleteProfile(profile) }
@@ -211,6 +248,105 @@ private struct AddProfileSheet: View {
         }
         .padding(16)
         .frame(width: 460)
+    }
+}
+
+private struct EditProfileSheet: View {
+    let profile: Profile
+    let onSave: (String, String?, Bool) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var url = ""
+    @State private var refreshAfter = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("编辑订阅信息")
+                .font(.headline)
+
+            Form {
+                TextField("名称", text: $name)
+                HStack(spacing: 8) {
+                    TextField("订阅链接（留空则为本地配置）", text: $url)
+                    Button("粘贴") {
+                        if let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !text.isEmpty {
+                            url = text
+                        }
+                    }
+                    .controlSize(.small)
+                }
+                if !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Toggle("保存后立即重新拉取订阅", isOn: $refreshAfter)
+                }
+            }
+            .formStyle(.grouped)
+
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                Button("保存") {
+                    let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                    onSave(name, trimmedURL.isEmpty ? nil : trimmedURL, refreshAfter)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(width: 480)
+        .onAppear {
+            name = profile.name
+            url = profile.url ?? ""
+        }
+    }
+}
+
+private struct EditProfileYAMLSheet: View {
+    let profileName: String
+    @Binding var yaml: String
+    let onSave: (String) async -> Bool
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var isSaving = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text("编辑配置 YAML — \(profileName)")
+                    .font(.headline)
+                Spacer()
+                Button("复制全部") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(yaml, forType: .string)
+                }
+                Button("取消") { dismiss() }
+                Button {
+                    isSaving = true
+                    Task {
+                        let ok = await onSave(yaml)
+                        isSaving = false
+                        if ok { dismiss() }
+                    }
+                } label: {
+                    if isSaving {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("校验并保存")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isSaving)
+            }
+
+            TextEditor(text: $yaml)
+                .font(.system(.caption, design: .monospaced))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.25)))
+        }
+        .padding(16)
+        .frame(width: 720, height: 540)
     }
 }
 

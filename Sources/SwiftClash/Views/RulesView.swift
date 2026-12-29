@@ -4,8 +4,21 @@ import SwiftUI
 struct RulesView: View {
     @Bindable var state: AppState
     @State private var searchText = ""
+    @State private var customSearchText = ""
     @State private var showAddSheet = false
+    @State private var editingRule: CustomRule?
     @State private var showOverrideEditor = false
+
+    private var filteredCustomRules: [(index: Int, rule: CustomRule)] {
+        let query = customSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return state.customRules.enumerated().compactMap { index, rule in
+            if query.isEmpty { return (index, rule) }
+            let hit = rule.type.rawValue.lowercased().contains(query)
+                || rule.payload.lowercased().contains(query)
+                || rule.target.lowercased().contains(query)
+            return hit ? (index, rule) : nil
+        }
+    }
 
     private var filteredActiveRules: [MihomoRuleItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -27,10 +40,20 @@ struct RulesView: View {
             .padding(16)
         }
         .sheet(isPresented: $showAddSheet) {
-            AddCustomRuleSheet(
+            CustomRuleEditorSheet(
+                existing: nil,
                 availableTargets: availableTargets,
                 onSave: { rule in
                     Task { await state.addCustomRule(rule) }
+                }
+            )
+        }
+        .sheet(item: $editingRule) { rule in
+            CustomRuleEditorSheet(
+                existing: rule,
+                availableTargets: availableTargets,
+                onSave: { updated in
+                    Task { await state.updateCustomRule(updated) }
                 }
             )
         }
@@ -57,6 +80,29 @@ struct RulesView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if !state.customRules.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("搜索优先规则...", text: $customSearchText)
+                            .textFieldStyle(.plain)
+                        if !customSearchText.isEmpty {
+                            Button {
+                                customSearchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.10)))
+                    .frame(maxWidth: 190)
+                }
                 Button {
                     showAddSheet = true
                 } label: {
@@ -73,9 +119,19 @@ struct RulesView: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+            } else if filteredCustomRules.isEmpty {
+                Text("没有匹配的优先规则")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
             } else {
+                let isFilteringCustom = !customSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 VStack(spacing: 6) {
-                    ForEach(Array(state.customRules.enumerated()), id: \.element.id) { index, rule in
+                    ForEach(filteredCustomRules, id: \.rule.id) { item in
+                        let index = item.index
+                        let rule = item.rule
                         HStack(spacing: 8) {
                             Toggle("", isOn: Binding(
                                 get: { rule.enabled },
@@ -103,20 +159,30 @@ struct RulesView: View {
                             }
 
                             Button {
-                                Task { await state.moveCustomRule(from: index, direction: -1) }
+                                editingRule = rule
                             } label: {
-                                Image(systemName: "arrow.up")
+                                Image(systemName: "pencil")
                             }
                             .buttonStyle(.borderless)
-                            .disabled(index == 0)
+                            .help("编辑规则")
 
-                            Button {
-                                Task { await state.moveCustomRule(from: index, direction: 1) }
-                            } label: {
-                                Image(systemName: "arrow.down")
+                            if !isFilteringCustom {
+                                Button {
+                                    Task { await state.moveCustomRule(from: index, direction: -1) }
+                                } label: {
+                                    Image(systemName: "arrow.up")
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(index == 0)
+
+                                Button {
+                                    Task { await state.moveCustomRule(from: index, direction: 1) }
+                                } label: {
+                                    Image(systemName: "arrow.down")
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(index == state.customRules.count - 1)
                             }
-                            .buttonStyle(.borderless)
-                            .disabled(index == state.customRules.count - 1)
 
                             Button(role: .destructive) {
                                 Task { await state.deleteCustomRule(id: rule.id) }
@@ -145,10 +211,28 @@ struct RulesView: View {
 
                 TextEditor(text: $state.rawOverrideYAML)
                     .font(.system(.caption, design: .monospaced))
-                    .frame(height: 120)
+                    .frame(height: 170)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.25)))
 
                 HStack {
+                    Menu("插入模板") {
+                        Button("hosts 映射") {
+                            let snippet = "\nhosts:\n  'example.internal': '127.0.0.1'\n"
+                            state.rawOverrideYAML = state.rawOverrideYAML.trimmingCharacters(in: .whitespacesAndNewlines) + "\n" + snippet
+                        }
+                        Button("追加策略组") {
+                            let snippet = """
+
+                            append-proxy-groups:
+                              - name: '自定义组'
+                                type: select
+                                proxies:
+                                  - 'DIRECT'
+                            """
+                            state.rawOverrideYAML = state.rawOverrideYAML.trimmingCharacters(in: .whitespacesAndNewlines) + "\n" + snippet + "\n"
+                        }
+                    }
+                    .controlSize(.small)
                     Spacer()
                     Button("校验并热重载") {
                         Task { await state.applyConfigAndReload() }
@@ -205,7 +289,8 @@ struct RulesView: View {
     }
 }
 
-private struct AddCustomRuleSheet: View {
+private struct CustomRuleEditorSheet: View {
+    let existing: CustomRule?
     let availableTargets: [String]
     let onSave: (CustomRule) -> Void
 
@@ -217,7 +302,7 @@ private struct AddCustomRuleSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("添加优先规则")
+            Text(existing == nil ? "添加优先规则" : "编辑优先规则")
                 .font(.headline)
 
             Form {
@@ -236,7 +321,7 @@ private struct AddCustomRuleSheet: View {
 
                 if type != .raw {
                     Picker("出站目标", selection: $target) {
-                        ForEach(availableTargets, id: \.self) { t in
+                        ForEach(targetChoices, id: \.self) { t in
                             Text(t).tag(t)
                         }
                     }
@@ -253,7 +338,8 @@ private struct AddCustomRuleSheet: View {
                 Button("取消") { dismiss() }
                 Button("保存并应用") {
                     let rule = CustomRule(
-                        enabled: true,
+                        id: existing?.id ?? UUID(),
+                        enabled: existing?.enabled ?? true,
                         type: type,
                         payload: payload.trimmingCharacters(in: .whitespacesAndNewlines),
                         target: type == .raw ? "" : target,
@@ -267,9 +353,24 @@ private struct AddCustomRuleSheet: View {
             }
         }
         .padding(16)
-        .frame(width: 440)
+        .frame(width: 460)
         .onAppear {
-            target = availableTargets.first ?? "DIRECT"
+            if let existing {
+                type = existing.type
+                payload = existing.payload
+                target = existing.target.isEmpty ? (availableTargets.first ?? "DIRECT") : existing.target
+                noResolve = existing.noResolve
+            } else {
+                target = availableTargets.first ?? "DIRECT"
+            }
         }
+    }
+
+    private var targetChoices: [String] {
+        var list = availableTargets
+        if let existing, !existing.target.isEmpty, !list.contains(existing.target) {
+            list.insert(existing.target, at: 0)
+        }
+        return list
     }
 }
