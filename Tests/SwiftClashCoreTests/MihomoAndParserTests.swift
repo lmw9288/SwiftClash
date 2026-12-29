@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import SwiftClashCore
 
@@ -118,5 +119,39 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertEqual(loaded.settings.mode, .global)
         XCTAssertTrue(loaded.systemProxyWasActiveByUs)
         XCTAssertEqual(storage.loadProfileYAML(for: profile), "proxies: []\n")
+    }
+
+    func testPortAvailabilityAndFallbackResolution() throws {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { Darwin.close(fd) }
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(0).bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let bindResult = withUnsafePointer(to: &addr) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        XCTAssertEqual(bindResult, 0)
+        XCTAssertEqual(Darwin.listen(fd, 1), 0)
+
+        var boundAddr = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.getsockname(fd, sockPtr, &len)
+            }
+        }
+        let occupiedPort = Int(UInt16(bigEndian: boundAddr.sin_port))
+
+        XCTAssertFalse(MihomoProcessManager.isLocalPortAvailable(occupiedPort))
+        let resolved = MihomoProcessManager.resolveAvailableProxyPort(preferred: occupiedPort)
+        XCTAssertNotEqual(resolved, occupiedPort)
+        XCTAssertTrue(MihomoProcessManager.isLocalPortAvailable(resolved))
     }
 }

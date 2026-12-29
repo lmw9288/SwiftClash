@@ -274,7 +274,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     ]
 
     public init(
-        mixedPort: Int = 7890,
+        mixedPort: Int = 7897,
         allowLan: Bool = false,
         ipv6: Bool = false,
         mode: ProxyMode = .rule,

@@ -73,6 +73,47 @@ public actor MihomoProcessManager {
         return Int(UInt16(bigEndian: boundAddr.sin_port))
     }
 
+    /// Returns `true` if `port` can be bound on both `127.0.0.1` and `0.0.0.0` (IPv4) without `SO_REUSEADDR`.
+    public static func isLocalPortAvailable(_ port: Int) -> Bool {
+        guard (1...65535).contains(port) else { return false }
+        return canBindIPv4(address: "127.0.0.1", port: port) && canBindIPv4(address: "0.0.0.0", port: port)
+    }
+
+    private static func canBindIPv4(address: String, port: Int) -> Bool {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port)).bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr(address))
+
+        let result = withUnsafePointer(to: &addr) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return result == 0
+    }
+
+    /// Returns `preferred` if free, otherwise the first available port in `fallbackRange` (or an ephemeral port).
+    public static func resolveAvailableProxyPort(
+        preferred: Int,
+        fallbackRange: ClosedRange<Int> = 7897...7950
+    ) -> Int {
+        if isLocalPortAvailable(preferred) {
+            return preferred
+        }
+        for candidate in fallbackRange where candidate != preferred {
+            if isLocalPortAvailable(candidate) {
+                return candidate
+            }
+        }
+        return (try? findFreeLocalPort()) ?? preferred
+    }
+
     /// Generates a 32-character cryptographically random hex string for `external-controller` secret.
     public static func generateRandomSecret(byteCount: Int = 16) -> String {
         var bytes = [UInt8](repeating: 0, count: byteCount)

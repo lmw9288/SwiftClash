@@ -68,6 +68,23 @@ struct MainWindowView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(Color.red.opacity(0.12))
+                } else if state.coreStatus.isRunning && !state.settings.systemProxyEnabled && !state.settings.tunEnabled {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(.blue)
+                        Text("内核已在端口 \(state.settings.mixedPort) 就绪，但尚未接管系统流量。开启系统代理或 TUN 后流量才会走 SwiftClash。")
+                            .font(.callout)
+                            .lineLimit(1)
+                        Spacer()
+                        Button("开启系统代理") {
+                            Task { await state.toggleSystemProxy() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.blue.opacity(0.10))
                 }
 
                 Group {

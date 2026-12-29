@@ -7,7 +7,7 @@ import SwiftClashCore
 public enum CoreStatus: Equatable, Sendable {
     case stopped
     case starting
-    case running(port: Int)
+    case running(proxyPort: Int, controllerPort: Int)
     case missingBinary
     case error(String)
 
@@ -20,7 +20,7 @@ public enum CoreStatus: Equatable, Sendable {
         switch self {
         case .stopped: return "已停止"
         case .starting: return "启动中..."
-        case .running(let port): return "运行中 (:\(port))"
+        case .running(let proxyPort, _): return "运行中 · 端口 \(proxyPort)"
         case .missingBinary: return "缺少 mihomo 内核"
         case .error(let msg): return "错误: \(msg)"
         }
@@ -191,6 +191,16 @@ public final class AppState {
         onStatusBarNeedsUpdate?()
 
         do {
+            let oldPort = settings.mixedPort
+            if !MihomoProcessManager.isLocalPortAvailable(oldPort) {
+                let newPort = MihomoProcessManager.resolveAvailableProxyPort(preferred: oldPort)
+                settings.mixedPort = newPort
+                persistState()
+                let msg = "端口 \(oldPort) 已被其他程序占用，已自动切换至 \(newPort)"
+                appendLocalLog(level: "warning", message: msg)
+                showToast(msg)
+            }
+
             let port = try MihomoProcessManager.findFreeLocalPort()
             let secret = MihomoProcessManager.generateRandomSecret()
             let compiled = compileCurrentConfig(controllerPort: port, controllerSecret: secret)
@@ -252,15 +262,28 @@ public final class AppState {
             }
 
             coreVersion = version.version
-            coreStatus = .running(port: port)
-            appendLocalLog(level: "info", message: "Mihomo \(version.version) 启动成功 (127.0.0.1:\(port))")
+            coreStatus = .running(proxyPort: settings.mixedPort, controllerPort: port)
+            appendLocalLog(level: "info", message: "Mihomo \(version.version) 启动成功 (代理端口 \(settings.mixedPort), 控制 127.0.0.1:\(port))")
+
+            // Verify Mihomo actually bound the proxy port.
+            if MihomoProcessManager.isLocalPortAvailable(settings.mixedPort) {
+                let portErr = "Mihomo 控制接口已启动，但未能监听代理端口 \(settings.mixedPort)，请在「日志」中查看原因"
+                errorBanner = portErr
+                appendLocalLog(level: "error", message: portErr)
+            }
 
             if settings.systemProxyEnabled {
-                try? await systemProxyManager.enable(
-                    port: settings.mixedPort,
-                    bypassDomains: settings.bypassDomains
-                )
-                persistState(proxyOwnedByUs: true)
+                do {
+                    try await systemProxyManager.enable(
+                        port: settings.mixedPort,
+                        bypassDomains: settings.bypassDomains
+                    )
+                    persistState(proxyOwnedByUs: true)
+                } catch {
+                    settings.systemProxyEnabled = false
+                    persistState(proxyOwnedByUs: false)
+                    errorBanner = error.localizedDescription
+                }
             }
 
             await refreshProxiesAndRules()

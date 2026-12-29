@@ -17,6 +17,8 @@ struct PopoverView: View {
                 VStack(spacing: 12) {
                     if let error = state.errorBanner {
                         errorBannerView(error)
+                    } else if state.coreStatus.isRunning && !state.settings.systemProxyEnabled && !state.settings.tunEnabled {
+                        proxyNotEnabledBanner
                     }
 
                     modePickerSection
@@ -120,6 +122,24 @@ struct PopoverView: View {
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.12)))
+    }
+
+    private var proxyNotEnabledBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(.blue)
+                .font(.caption)
+            Text("端口 \(state.settings.mixedPort) 已就绪，尚未开启代理")
+                .font(.caption2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("开启") {
+                Task { await state.toggleSystemProxy() }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.mini)
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.blue.opacity(0.12)))
     }
 
     // MARK: - Mode Picker
