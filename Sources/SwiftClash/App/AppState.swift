@@ -56,6 +56,8 @@ public final class AppState {
     public var logs: [MihomoLogEntry] = []
 
     public var isTestingGroup: Set<String> = []
+    public var isTestingNodes: Set<String> = []
+    public var isTestingAllGroups: Bool = false
     public var isRefreshingProfile: Bool = false
     public var isDownloadingCore: Bool = false
     public var isTestingConnectivity: Bool = false
@@ -1141,7 +1143,7 @@ public final class AppState {
         return result
     }
 
-    public func selectProxy(group: String, node: String) async {
+    public func selectProxy(group: String, node: String, forceCloseConnections: Bool? = nil) async {
         guard let client else { return }
         do {
             try await client.selectProxy(group: group, node: node)
@@ -1156,10 +1158,119 @@ public final class AppState {
                     alive: existing.alive
                 )
             }
-            showToast("\(group) → \(node)")
+
+            let shouldClose = forceCloseConnections ?? settings.closeConnectionsOnProxySwitch
+            var closedCount = 0
+            if shouldClose, let active = try? await client.fetchConnections() {
+                let matching = active.filter { $0.chains.contains(group) }
+                if !matching.isEmpty {
+                    closedCount = await withTaskGroup(of: Bool.self) { taskGroup in
+                        for conn in matching {
+                            let id = conn.id
+                            taskGroup.addTask {
+                                (try? await client.closeConnection(id: id)) != nil
+                            }
+                        }
+                        var count = 0
+                        for await ok in taskGroup where ok { count += 1 }
+                        return count
+                    }
+                }
+            }
+
+            if closedCount > 0 {
+                showToast("\(group) → \(node)（已断开 \(closedCount) 条旧连接）")
+            } else {
+                showToast("\(group) → \(node)")
+            }
         } catch {
             errorBanner = error.localizedDescription
         }
+    }
+
+    public func testSingleProxyDelay(name: String) async {
+        guard let client, !isTestingNodes.contains(name) else { return }
+        guard name != "DIRECT", name != "REJECT" else { return }
+        let targetName = ProxyChainResolver.resolveLeafNode(for: name, in: proxyNodes)?.name ?? name
+        guard targetName != "DIRECT", targetName != "REJECT" else { return }
+
+        isTestingNodes.insert(name)
+        defer { isTestingNodes.remove(name) }
+
+        do {
+            let delay = try await client.testProxyDelay(
+                name: targetName,
+                testURL: settings.delayTestURL,
+                timeoutMs: settings.delayTestTimeoutMs
+            )
+            if let existing = proxyNodes[targetName] {
+                proxyNodes[targetName] = MihomoProxyNode(
+                    name: existing.name,
+                    type: existing.type,
+                    udp: existing.udp,
+                    now: existing.now,
+                    all: existing.all,
+                    history: [MihomoDelayHistory(time: nil, delay: delay)],
+                    alive: true
+                )
+            }
+        } catch {
+            if let existing = proxyNodes[targetName] {
+                proxyNodes[targetName] = MihomoProxyNode(
+                    name: existing.name,
+                    type: existing.type,
+                    udp: existing.udp,
+                    now: existing.now,
+                    all: existing.all,
+                    history: [],
+                    alive: false
+                )
+            }
+        }
+    }
+
+    public func testAllGroupsDelay() async {
+        guard let client, !isTestingAllGroups else { return }
+        var seen = Set<String>()
+        var uniqueLeafs: [String] = []
+        for groupName in orderedGroupNames where groupName != "GLOBAL" {
+            for member in proxyNodes[groupName]?.all ?? [] {
+                guard member != "DIRECT", member != "REJECT" else { continue }
+                if let node = proxyNodes[member], !node.isGroup, seen.insert(member).inserted {
+                    uniqueLeafs.append(member)
+                }
+            }
+        }
+        guard !uniqueLeafs.isEmpty else { return }
+
+        isTestingAllGroups = true
+        defer { isTestingAllGroups = false }
+
+        let delays = await client.testGroupDelays(
+            names: uniqueLeafs,
+            testURL: settings.delayTestURL,
+            timeoutMs: settings.delayTestTimeoutMs
+        )
+        for (name, delay) in delays {
+            if let existing = proxyNodes[name] {
+                let history = delay > 0 ? [MihomoDelayHistory(time: nil, delay: delay)] : []
+                proxyNodes[name] = MihomoProxyNode(
+                    name: existing.name,
+                    type: existing.type,
+                    udp: existing.udp,
+                    now: existing.now,
+                    all: existing.all,
+                    history: history,
+                    alive: delay > 0
+                )
+            }
+        }
+        showToast("全部 \(uniqueLeafs.count) 个节点测速完成")
+    }
+
+    public func setCloseConnectionsOnProxySwitch(_ enabled: Bool) {
+        settings.closeConnectionsOnProxySwitch = enabled
+        persistState()
     }
 
     public func testGroupDelay(group: String) async {
