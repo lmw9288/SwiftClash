@@ -1,48 +1,145 @@
+import AppKit
 import SwiftClashCore
 import SwiftUI
+
+private enum ConnectionRouteFilter: String, CaseIterable, Identifiable {
+    case all
+    case proxy
+    case direct
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "全部"
+        case .proxy: return "代理"
+        case .direct: return "直连"
+        }
+    }
+}
+
+private enum ConnectionSortMode: String, CaseIterable, Identifiable {
+    case newest
+    case traffic
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .newest: return "最新"
+        case .traffic: return "流量"
+        }
+    }
+}
 
 struct ConnectionsView: View {
     @Bindable var state: AppState
     @State private var searchText = ""
+    @State private var routeFilter: ConnectionRouteFilter = .all
+    @State private var sortMode: ConnectionSortMode = .newest
+
+    private var availableTargets: [String] {
+        var targets = state.orderedGroupNames.filter { $0 != "GLOBAL" }
+        for builtin in ["DIRECT", "REJECT"] where !targets.contains(builtin) {
+            targets.append(builtin)
+        }
+        return targets
+    }
 
     private var filteredConnections: [MihomoConnection] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return state.connections }
-        return state.connections.filter { conn in
-            conn.displayHost.lowercased().contains(query)
+        var list = state.connections.filter { conn in
+            switch routeFilter {
+            case .all:
+                break
+            case .proxy:
+                if conn.chains.contains("DIRECT") || conn.chains.contains("REJECT") { return false }
+            case .direct:
+                if !conn.chains.contains("DIRECT") { return false }
+            }
+
+            if query.isEmpty { return true }
+            return conn.displayHost.lowercased().contains(query)
                 || conn.displayProcess.lowercased().contains(query)
                 || conn.rule.lowercased().contains(query)
                 || conn.rulePayload.lowercased().contains(query)
                 || conn.chainSummary.lowercased().contains(query)
         }
+
+        if sortMode == .traffic {
+            list.sort { ($0.upload + $0.download) > ($1.upload + $1.download) }
+        }
+        return list
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                TextField("搜索域名 / 进程 / 规则...", text: $searchText)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 280)
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("搜索域名 / 进程 / 规则...", text: $searchText)
+                        .textFieldStyle(.plain)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.secondary.opacity(0.10)))
+                .frame(maxWidth: 240)
+
+                Picker("筛选", selection: $routeFilter) {
+                    ForEach(ConnectionRouteFilter.allCases) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 150)
+
+                Picker("排序", selection: $sortMode) {
+                    ForEach(ConnectionSortMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .frame(width: 96)
 
                 Text("活跃: \(filteredConnections.count)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Text("总上传: \(ByteFormatter.formatBytes(state.totalUpload))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Text("总下载: \(ByteFormatter.formatBytes(state.totalDownload))")
-                    .font(.caption)
+                Text("↑\(ByteFormatter.formatBytes(state.totalUpload)) ↓\(ByteFormatter.formatBytes(state.totalDownload))")
+                    .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
 
                 Spacer()
+
+                Button {
+                    state.isConnectionsPaused.toggle()
+                } label: {
+                    Label(
+                        state.isConnectionsPaused ? "继续" : "暂停",
+                        systemImage: state.isConnectionsPaused ? "play.fill" : "pause.fill"
+                    )
+                }
+                .controlSize(.small)
+                .help("暂停列表刷新，方便查看与右键添加规则")
 
                 Button(role: .destructive) {
                     Task { await state.closeAllConnections() }
                 } label: {
                     Label("全部断开", systemImage: "xmark.circle")
                 }
+                .controlSize(.small)
                 .disabled(state.connections.isEmpty)
             }
             .padding(14)
@@ -51,9 +148,9 @@ struct ConnectionsView: View {
 
             if filteredConnections.isEmpty {
                 ContentUnavailableView(
-                    "暂无活跃连接",
+                    "暂无匹配连接",
                     systemImage: "arrow.left.arrow.right",
-                    description: Text("产生网络请求后，右键任意连接即可一键添加代理 / 直连 / 拒绝规则。")
+                    description: Text("产生网络请求后，右键任意连接即可一键指定策略组或直连。")
                 )
             } else {
                 Table(filteredConnections) {
@@ -120,27 +217,34 @@ struct ConnectionsView: View {
     private func connectionContextMenu(_ conn: MihomoConnection) -> some View {
         let host = conn.displayHost
         if host != "-" {
-            let preferredTarget = state.orderedGroupNames.first ?? "PROXY"
-            Button("域名始终代理 (\(preferredTarget))") {
-                Task { await state.addQuickRuleFromConnection(host: host, target: preferredTarget, type: .domainSuffix) }
+            Menu("域名走指定策略组") {
+                ForEach(availableTargets, id: \.self) { target in
+                    Button(target) {
+                        Task { await state.addQuickRuleFromConnection(host: host, target: target, type: .domainSuffix) }
+                    }
+                }
             }
-            Button("域名始终直连 (DIRECT)") {
-                Task { await state.addQuickRuleFromConnection(host: host, target: "DIRECT", type: .domainSuffix) }
-            }
-            Button("拒绝该域名 (REJECT)") {
-                Task { await state.addQuickRuleFromConnection(host: host, target: "REJECT", type: .domainSuffix) }
+            Button("复制主机名") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(host, forType: .string)
+                state.showToast("已复制: \(host)")
             }
         }
 
         let proc = conn.displayProcess
         if proc != "-" {
             Divider()
-            let preferredTarget = state.orderedGroupNames.first ?? "PROXY"
-            Button("进程始终代理 (\(proc))") {
-                Task { await state.addQuickRuleFromConnection(host: proc, target: preferredTarget, type: .processName) }
+            Menu("进程 (\(proc)) 走指定策略组") {
+                ForEach(availableTargets, id: \.self) { target in
+                    Button(target) {
+                        Task { await state.addQuickRuleFromConnection(host: proc, target: target, type: .processName) }
+                    }
+                }
             }
-            Button("进程始终直连 (\(proc))") {
-                Task { await state.addQuickRuleFromConnection(host: proc, target: "DIRECT", type: .processName) }
+            Button("复制进程名") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(proc, forType: .string)
+                state.showToast("已复制: \(proc)")
             }
         }
 
