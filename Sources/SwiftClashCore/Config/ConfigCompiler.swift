@@ -21,6 +21,7 @@ public enum ConfigCompiler {
         "external-controller-unix",
         "secret",
         "find-process-mode",
+        "profile",
         "tun"
     ]
 
@@ -107,7 +108,10 @@ public enum ConfigCompiler {
             "ipv6: \(settings.ipv6 ? "true" : "false")",
             "find-process-mode: always",
             "external-controller: '127.0.0.1:\(controllerPort)'",
-            "secret: '\(controllerSecret)'"
+            "secret: '\(controllerSecret)'",
+            "profile:",
+            "  store-selected: true",
+            "  store-fake-ip: true"
         ]
 
         if settings.tunEnabled {

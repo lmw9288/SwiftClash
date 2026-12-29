@@ -266,6 +266,10 @@ struct SettingsView: View {
                 Button("复制终端代理命令") {
                     state.copyTerminalProxyCommand()
                 }
+                Spacer()
+                Button("重启 SwiftClash") {
+                    state.relaunchApp()
+                }
             }
         }
     }

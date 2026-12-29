@@ -153,6 +153,22 @@ struct MainWindowView: View {
                     Label("复制代理", systemImage: "terminal")
                 }
                 .help("复制终端 export 代理命令")
+
+                Menu {
+                    Button {
+                        Task { await state.restartCore() }
+                    } label: {
+                        Label("重启内核", systemImage: "cpu")
+                    }
+                    Button {
+                        state.relaunchApp()
+                    } label: {
+                        Label("重启 SwiftClash", systemImage: "arrow.clockwise")
+                    }
+                } label: {
+                    Label("重启", systemImage: "arrow.clockwise")
+                }
+                .help("重启 Mihomo 内核或重启整个 SwiftClash")
             }
         }
     }

@@ -336,6 +336,7 @@ public final class AppState {
     }
 
     public func shutdownCleanly() {
+        guard !isShuttingDown else { return }
         isShuttingDown = true
         proxyGuardTask?.cancel()
         proxyGuardTask = nil
@@ -346,6 +347,24 @@ public final class AppState {
             persistState(proxyOwnedByUs: false)
         }
         MihomoProcessManager.stopSync(pidFileURL: storage.pidFileURL)
+    }
+
+    public func relaunchApp() {
+        shutdownCleanly()
+        let bundleURL = Bundle.main.bundleURL
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        if bundleURL.pathExtension == "app" {
+            let escaped = bundleURL.path.replacingOccurrences(of: "'", with: "'\\''")
+            task.arguments = ["-c", "sleep 0.4 && open -n '\(escaped)'"]
+        } else if let execPath = Bundle.main.executableURL?.path {
+            let escaped = execPath.replacingOccurrences(of: "'", with: "'\\''")
+            task.arguments = ["-c", "sleep 0.4 && '\(escaped)' &"]
+        }
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        try? task.run()
+        NSApplication.shared.terminate(nil)
     }
 
     public func importSystemBypassDomains() async {

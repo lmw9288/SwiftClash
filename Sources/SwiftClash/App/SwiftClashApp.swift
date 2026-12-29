@@ -85,6 +85,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         settingsItem.target = self
         appMenu.addItem(settingsItem)
         appMenu.addItem(.separator())
+        let restartCoreItem = NSMenuItem(title: "重启内核", action: #selector(restartCoreFromMenu), keyEquivalent: "r")
+        restartCoreItem.keyEquivalentModifierMask = [.command, .shift]
+        restartCoreItem.target = self
+        appMenu.addItem(restartCoreItem)
+        let restartAppItem = NSMenuItem(title: "重启 SwiftClash", action: #selector(relaunchAppFromMenu), keyEquivalent: "")
+        restartAppItem.target = self
+        appMenu.addItem(restartAppItem)
+        appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "隐藏 SwiftClash", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
         appMenu.addItem(NSMenuItem(title: "退出 SwiftClash", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         appMenuItem.submenu = appMenu
@@ -234,6 +242,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         openItem.target = self
         menu.addItem(openItem)
 
+        let restartCoreItem = NSMenuItem(title: "重启内核", action: #selector(restartCoreFromMenu), keyEquivalent: "")
+        restartCoreItem.target = self
+        menu.addItem(restartCoreItem)
+
+        let restartAppItem = NSMenuItem(title: "重启 SwiftClash", action: #selector(relaunchAppFromMenu), keyEquivalent: "")
+        restartAppItem.target = self
+        menu.addItem(restartAppItem)
+
         let quitItem = NSMenuItem(title: "退出 SwiftClash", action: #selector(quitFromMenu), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -258,6 +274,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func openDashboardFromMenu() {
         openMainWindow(tab: .proxies)
+    }
+
+    @objc private func restartCoreFromMenu() {
+        Task { await appState.restartCore() }
+    }
+
+    @objc private func relaunchAppFromMenu() {
+        appState.relaunchApp()
     }
 
     @objc private func quitFromMenu() {

@@ -51,6 +51,7 @@ final class ConfigCompilerTests: XCTestCase {
         XCTAssertTrue(compiled.contains("mode: rule"))
         XCTAssertTrue(compiled.contains("external-controller: '127.0.0.1:45123'"))
         XCTAssertTrue(compiled.contains("secret: 'abc123'"))
+        XCTAssertTrue(compiled.contains("profile:\n  store-selected: true"))
         XCTAssertFalse(compiled.contains("old-secret"))
         XCTAssertFalse(compiled.contains("0.0.0.0:9090"))
         XCTAssertFalse(compiled.contains("socks-port: 7891"))

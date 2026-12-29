@@ -450,6 +450,21 @@ struct PopoverView: View {
 
             Spacer()
 
+            Menu {
+                Button("重启内核") {
+                    Task { await state.restartCore() }
+                }
+                Button("重启应用") {
+                    state.relaunchApp()
+                }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 20)
+            .help("重启内核或应用")
+
             Button {
                 openDashboard(.settings)
             } label: {
