@@ -44,8 +44,19 @@ struct MainWindowView: View {
     var body: some View {
         NavigationSplitView {
             List(DashboardTab.allCases, selection: $state.selectedTab) { tab in
-                Label(tab.title, systemImage: tab.icon)
-                    .tag(tab)
+                HStack {
+                    Label(tab.title, systemImage: tab.icon)
+                    Spacer()
+                    if tab == .connections && !state.connections.isEmpty {
+                        Text("\(state.connections.count)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.secondary.opacity(0.16)))
+                    }
+                }
+                .tag(tab)
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 160, ideal: 185, max: 220)
@@ -123,43 +134,50 @@ struct MainWindowView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 180)
+                .frame(width: 168)
 
                 Button {
                     Task { await state.toggleSystemProxy() }
                 } label: {
-                    if state.isBusyProxy {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label(
-                            state.settings.systemProxyEnabled ? "系统代理开" : "系统代理关",
-                            systemImage: state.settings.systemProxyEnabled ? "network" : "network.slash"
-                        )
+                    HStack(spacing: 5) {
+                        if state.isBusyProxy {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Circle()
+                                .fill(state.settings.systemProxyEnabled ? Color.white : Color.secondary)
+                                .frame(width: 6, height: 6)
+                        }
+                        Text(state.settings.systemProxyEnabled ? "系统代理已开" : "系统代理已关")
+                            .font(.callout.weight(.medium))
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule().fill(state.settings.systemProxyEnabled ? Color.accentColor : Color.secondary.opacity(0.16))
+                    )
+                    .foregroundStyle(state.settings.systemProxyEnabled ? Color.white : Color.primary)
                 }
-                .tint(state.settings.systemProxyEnabled ? .blue : .secondary)
+                .buttonStyle(.plain)
                 .disabled(state.isBusyProxy)
-
-                Button {
-                    Task { await state.testProxyConnectivity() }
-                } label: {
-                    if state.isTestingConnectivity {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label("测连通", systemImage: "bolt.horizontal")
-                    }
-                }
-                .disabled(state.isTestingConnectivity)
-                .help("通过 SwiftClash 代理端口测试外网连通性")
-
-                Button {
-                    state.copyTerminalProxyCommand()
-                } label: {
-                    Label("复制代理", systemImage: "terminal")
-                }
-                .help("复制终端 export 代理命令")
+                .help("开启或关闭 macOS 系统代理 (⌘⇧P)")
 
                 Menu {
+                    Button {
+                        Task { await state.testProxyConnectivity() }
+                    } label: {
+                        Label("测试代理连通", systemImage: "bolt.horizontal")
+                    }
+                    Button {
+                        Task { await state.checkExitIP() }
+                    } label: {
+                        Label("查询出口 IP", systemImage: "location.circle")
+                    }
+                    Button {
+                        state.copyTerminalProxyCommand()
+                    } label: {
+                        Label("复制终端代理命令", systemImage: "terminal")
+                    }
+                    Divider()
                     Button {
                         Task { await state.restartCore() }
                     } label: {
@@ -171,9 +189,9 @@ struct MainWindowView: View {
                         Label("重启 SwiftClash", systemImage: "arrow.clockwise")
                     }
                 } label: {
-                    Label("重启", systemImage: "arrow.clockwise")
+                    Label("工具", systemImage: "ellipsis.circle")
                 }
-                .help("重启 Mihomo 内核或重启整个 SwiftClash")
+                .help("连通测试、出口 IP、终端代理与重启")
             }
         }
     }

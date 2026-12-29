@@ -190,6 +190,12 @@ struct ProfilesView: View {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(isActive ? Color.accentColor.opacity(0.4) : Color.clear, lineWidth: 1)
         )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !isActive {
+                Task { await state.switchProfile(profile) }
+            }
+        }
     }
 
     private func importLocalYAML() {

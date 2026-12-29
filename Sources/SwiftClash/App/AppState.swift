@@ -119,6 +119,7 @@ public final class AppState {
     private var lastConnectionsUpdate = Date.distantPast
     private var isLogStreamActive = false
     private var isShuttingDown = false
+    private var didRunInitialDelayCheck = false
     private let maxLogCount = 1000
 
     public var activeProfile: Profile? {
@@ -357,6 +358,7 @@ public final class AppState {
                     }
 
                     await refreshProxiesAndRules()
+                    scheduleInitialDelayCheckIfNeeded()
                     startStreams(with: helperClient)
                     onStatusBarNeedsUpdate?()
                     return
@@ -572,6 +574,7 @@ public final class AppState {
             }
 
             await refreshProxiesAndRules()
+            scheduleInitialDelayCheckIfNeeded()
             startStreams(with: apiClient)
             onStatusBarNeedsUpdate?()
         } catch {
@@ -1214,6 +1217,24 @@ public final class AppState {
 
         if let rules = try? await client.fetchRules() {
             activeRules = rules
+        }
+    }
+
+    private func scheduleInitialDelayCheckIfNeeded() {
+        guard !didRunInitialDelayCheck else { return }
+        guard let primaryGroup = orderedGroupNames.first(where: { $0 != "GLOBAL" && (proxyNodes[$0]?.isSelectable ?? false) }) else {
+            return
+        }
+        let members = proxyNodes[primaryGroup]?.all ?? []
+        let hasCachedDelay = members.contains { (proxyNodes[$0]?.latestDelay ?? 0) > 0 }
+        guard !hasCachedDelay else {
+            didRunInitialDelayCheck = true
+            return
+        }
+        didRunInitialDelayCheck = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(800))
+            await self?.testGroupDelay(group: primaryGroup)
         }
     }
 
