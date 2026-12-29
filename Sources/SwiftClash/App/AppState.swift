@@ -4,6 +4,34 @@ import Observation
 import ServiceManagement
 import SwiftClashCore
 
+public struct ExitIPInfo: Equatable, Sendable {
+    public let ip: String
+    public let countryCode: String
+    public let location: String
+
+    public init(ip: String, countryCode: String, location: String) {
+        self.ip = ip
+        self.countryCode = countryCode
+        self.location = location
+    }
+
+    public var flagEmoji: String {
+        let base: UInt32 = 127397
+        let upper = countryCode.uppercased()
+        guard upper.count == 2 else { return "🌐" }
+        let scalars = upper.unicodeScalars.compactMap { UnicodeScalar(base + $0.value) }
+        guard scalars.count == 2 else { return "🌐" }
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+    public var displaySummary: String {
+        if location.isEmpty {
+            return "\(flagEmoji) \(ip)"
+        }
+        return "\(flagEmoji) \(ip) · \(location)"
+    }
+}
+
 public enum CoreStatus: Equatable, Sendable {
     case stopped
     case starting
@@ -61,6 +89,9 @@ public final class AppState {
     public var isRefreshingProfile: Bool = false
     public var isDownloadingCore: Bool = false
     public var isTestingConnectivity: Bool = false
+    public var isCheckingExitIP: Bool = false
+    public var exitIP: ExitIPInfo?
+    public var isConnectionsPaused: Bool = false
     public var isBusyCore: Bool = false
     public var isBusyProxy: Bool = false
     public var usingPrivilegedCore: Bool = false
@@ -948,6 +979,69 @@ public final class AppState {
         onStatusBarNeedsUpdate?()
     }
 
+    public func checkExitIP() async {
+        guard !isCheckingExitIP else { return }
+        isCheckingExitIP = true
+        defer { isCheckingExitIP = false }
+
+        let port = settings.mixedPort
+        guard await isActiveCoreListening(on: port) else {
+            errorBanner = "SwiftClash 未在端口 \(port) 监听，无法查询出口 IP"
+            return
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 6
+        config.timeoutIntervalForResource = 6
+        config.connectionProxyDictionary = [
+            "HTTPEnable": 1,
+            "HTTPProxy": "127.0.0.1",
+            "HTTPPort": port,
+            "HTTPSEnable": 1,
+            "HTTPSProxy": "127.0.0.1",
+            "HTTPSPort": port
+        ]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        do {
+            if let url = URL(string: "http://ip-api.com/json/?fields=status,query,countryCode,city,country") {
+                let (data, response) = try await session.data(from: url)
+                if let http = response as? HTTPURLResponse, http.statusCode == 200,
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   (obj["status"] as? String) == "success",
+                   let ip = obj["query"] as? String, !ip.isEmpty {
+                    let cc = (obj["countryCode"] as? String) ?? ""
+                    let city = (obj["city"] as? String) ?? ""
+                    let country = (obj["country"] as? String) ?? ""
+                    let location = [city, country].filter { !$0.isEmpty }.joined(separator: ", ")
+                    let info = ExitIPInfo(ip: ip, countryCode: cc, location: location)
+                    exitIP = info
+                    errorBanner = nil
+                    showToast("当前出口: \(info.displaySummary)")
+                    return
+                }
+            }
+
+            if let fallbackURL = URL(string: "https://api.ipify.org?format=json") {
+                let (data, response) = try await session.data(from: fallbackURL)
+                if let http = response as? HTTPURLResponse, http.statusCode == 200,
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let ip = obj["ip"] as? String, !ip.isEmpty {
+                    let info = ExitIPInfo(ip: ip, countryCode: "", location: "")
+                    exitIP = info
+                    errorBanner = nil
+                    showToast("当前出口: \(info.displaySummary)")
+                    return
+                }
+            }
+
+            errorBanner = "未能获取出口 IP，请稍后重试"
+        } catch {
+            errorBanner = "查询出口 IP 失败: \(error.localizedDescription)"
+        }
+    }
+
     public func testProxyConnectivity() async {
         isTestingConnectivity = true
         defer { isTestingConnectivity = false }
@@ -1388,6 +1482,73 @@ public final class AppState {
         await applyConfigAndReload()
     }
 
+    public func updateProfile(id: UUID, name: String, url: String?, refreshAfter: Bool) async {
+        guard let idx = profiles.firstIndex(where: { $0.id == id }) else { return }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedURL = url?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var updated = profiles[idx]
+        if !trimmedName.isEmpty {
+            updated.name = trimmedName
+        }
+        updated.url = (trimmedURL?.isEmpty == true) ? nil : trimmedURL
+        profiles[idx] = updated
+        persistState()
+        showToast("已更新订阅信息: \(updated.name)")
+        if refreshAfter && updated.isRemote {
+            await refreshProfile(updated)
+        }
+    }
+
+    public func loadProfileYAML(for profile: Profile) -> String {
+        storage.loadProfileYAML(for: profile) ?? ""
+    }
+
+    public func saveProfileYAMLContent(profileId: UUID, yaml: String) async -> Bool {
+        guard let idx = profiles.firstIndex(where: { $0.id == profileId }) else { return false }
+        let normalized = ConfigCompiler.stripBOMAndNormalize(yaml)
+        guard let binaryURL = storage.locateMihomoBinary(customPath: settings.customMihomoPath) else {
+            errorBanner = "未找到 mihomo 内核，无法校验 YAML 配置"
+            return false
+        }
+
+        do {
+            let controllerPort = client != nil ? await client!.port : 19090
+            let controllerSecret = client != nil ? await client!.secret : "validate"
+            let compiled = ConfigCompiler.compile(
+                baseYAML: normalized,
+                customRules: customRules,
+                rawOverrideYAML: rawOverrideYAML,
+                settings: settings,
+                controllerPort: controllerPort,
+                controllerSecret: controllerSecret
+            )
+            let candidateURL = try storage.writeValidationConfig(compiled)
+            try await processManager.validateConfig(
+                binaryURL: binaryURL,
+                dataDir: storage.baseDirectory,
+                configURL: candidateURL
+            )
+
+            var updated = profiles[idx]
+            updated.updatedAt = Date()
+            try storage.saveProfileYAML(normalized, for: updated)
+            profiles[idx] = updated
+            persistState()
+            errorBanner = nil
+
+            if activeProfileId == profileId {
+                await applyConfigAndReload()
+            } else {
+                showToast("YAML 已校验并保存")
+            }
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            appendLocalLog(level: "error", message: error.localizedDescription)
+            return false
+        }
+    }
+
     public func deleteProfile(_ profile: Profile) async {
         storage.deleteProfileYAML(for: profile)
         profiles.removeAll { $0.id == profile.id }
@@ -1425,6 +1586,13 @@ public final class AppState {
     public func toggleCustomRule(id: UUID) async {
         guard let idx = customRules.firstIndex(where: { $0.id == id }) else { return }
         customRules[idx].enabled.toggle()
+        await applyConfigAndReload()
+    }
+
+    public func updateCustomRule(_ updated: CustomRule) async {
+        guard let idx = customRules.firstIndex(where: { $0.id == updated.id }) else { return }
+        customRules[idx] = updated
+        showToast("已更新规则")
         await applyConfigAndReload()
     }
 
@@ -1555,7 +1723,7 @@ public final class AppState {
 
                 // Throttle heavy connection-array updates when Connections tab isn't visible.
                 let now = Date()
-                if self.selectedTab == .connections || now.timeIntervalSince(self.lastConnectionsUpdate) >= 2.0 {
+                if !self.isConnectionsPaused && (self.selectedTab == .connections || now.timeIntervalSince(self.lastConnectionsUpdate) >= 2.0) {
                     self.connections = snap.connections ?? []
                     self.lastConnectionsUpdate = now
                 }
