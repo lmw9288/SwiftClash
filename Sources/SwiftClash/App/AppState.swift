@@ -106,6 +106,30 @@ public final class AppState {
     public var errorBanner: String?
     public var toastMessage: String?
 
+    // MARK: - Retained Tab UI State
+    public var searchFocusTick: Int = 0
+    public var proxySearchText: String = ""
+    public var selectedProxyRegion: ProxyRegion? = nil
+    public var expandedProxyGroups: Set<String> = []
+    public var hasInitializedProxyExpansion: Bool = false
+
+    public var connectionSearchText: String = ""
+    public var connectionRouteFilterRaw: String = "all"
+    public var connectionSortModeRaw: String = "newest"
+
+    public var ruleSearchText: String = ""
+    public var customRuleSearchText: String = ""
+    public var ruleTestQuery: String = ""
+    public var ruleTestProcess: String = ""
+    public var liveRuleProbeHost: String = ""
+    public var liveRuleProbeRule: String = ""
+    public var liveRuleProbeChain: [String] = []
+    public var liveRuleProbeFailed: Bool = false
+
+    public var logSearchText: String = ""
+    public var logMinLevel: LogLevel = .debug
+    public var logRouteFilterRaw: String = "all"
+
     // MARK: - Dependencies
     public let storage = AppStorage()
     private let processManager: MihomoProcessManager
@@ -118,6 +142,7 @@ public final class AppState {
     private var proxyGuardTask: Task<Void, Never>?
     private var portBindRetryTask: Task<Void, Never>?
     private var profileAutoUpdateTask: Task<Void, Never>?
+    private var exitIPRefreshTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
     private var pendingCrashProxyCleanup = false
     private var lastConnectionsUpdate = Date.distantPast
@@ -367,6 +392,9 @@ public final class AppState {
 
                     await refreshProxiesAndRules()
                     scheduleInitialDelayCheckIfNeeded()
+                    if listening {
+                        scheduleSilentExitIPRefresh()
+                    }
                     startStreams(with: helperClient)
                     onStatusBarNeedsUpdate?()
                     return
@@ -583,6 +611,9 @@ public final class AppState {
 
             await refreshProxiesAndRules()
             scheduleInitialDelayCheckIfNeeded()
+            if listening {
+                scheduleSilentExitIPRefresh()
+            }
             startStreams(with: apiClient)
             onStatusBarNeedsUpdate?()
         } catch {
@@ -676,6 +707,8 @@ public final class AppState {
     public func stopCore() async {
         portBindRetryTask?.cancel()
         portBindRetryTask = nil
+        exitIPRefreshTask?.cancel()
+        exitIPRefreshTask = nil
         stopStreams()
         if usingPrivilegedCore {
             try? await client?.disableListeners()
@@ -704,6 +737,8 @@ public final class AppState {
         proxyGuardTask = nil
         profileAutoUpdateTask?.cancel()
         profileAutoUpdateTask = nil
+        exitIPRefreshTask?.cancel()
+        exitIPRefreshTask = nil
         stopStreams()
         networkMonitor.stop()
         if settings.systemProxyEnabled {
@@ -936,6 +971,7 @@ public final class AppState {
             do {
                 try await client.patchMode(newMode)
                 showToast("已切换至\(newMode.displayName)模式")
+                scheduleSilentExitIPRefresh()
             } catch {
                 errorBanner = error.localizedDescription
             }
@@ -993,14 +1029,25 @@ public final class AppState {
         onStatusBarNeedsUpdate?()
     }
 
-    public func checkExitIP() async {
+    private func scheduleSilentExitIPRefresh(delayMs: Int = 700) {
+        exitIPRefreshTask?.cancel()
+        exitIPRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled, let self, !self.isShuttingDown, self.coreStatus.isRunning else { return }
+            await self.checkExitIP(silent: true)
+        }
+    }
+
+    public func checkExitIP(silent: Bool = false) async {
         guard !isCheckingExitIP else { return }
         isCheckingExitIP = true
         defer { isCheckingExitIP = false }
 
         let port = settings.mixedPort
         guard await isActiveCoreListening(on: port) else {
-            errorBanner = "SwiftClash 未在端口 \(port) 监听，无法查询出口 IP"
+            if !silent {
+                errorBanner = "SwiftClash 未在端口 \(port) 监听，无法查询出口 IP"
+            }
             return
         }
 
@@ -1055,8 +1102,10 @@ public final class AppState {
                    let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    let info = provider.parse(obj) {
                     exitIP = info
-                    errorBanner = nil
-                    showToast("当前出口: \(info.displaySummary)")
+                    if !silent {
+                        errorBanner = nil
+                        showToast("当前出口: \(info.displaySummary)")
+                    }
                     return
                 }
             } catch {
@@ -1064,10 +1113,12 @@ public final class AppState {
             }
         }
 
-        if let lastError {
-            errorBanner = "查询出口 IP 失败: \(lastError.localizedDescription)"
-        } else {
-            errorBanner = "未能获取出口 IP，请稍后重试"
+        if !silent {
+            if let lastError {
+                errorBanner = "查询出口 IP 失败: \(lastError.localizedDescription)"
+            } else {
+                errorBanner = "未能获取出口 IP，请稍后重试"
+            }
         }
     }
 
@@ -1324,6 +1375,7 @@ public final class AppState {
             } else {
                 showToast("\(group) → \(node)")
             }
+            scheduleSilentExitIPRefresh()
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -1429,6 +1481,20 @@ public final class AppState {
     public func setHideInfoNodes(_ enabled: Bool) {
         settings.hideInfoNodes = enabled
         persistState()
+    }
+
+    public func setSortProxiesByDelay(_ enabled: Bool) {
+        settings.sortProxiesByDelay = enabled
+        persistState()
+    }
+
+    public func setHideTimedOutProxies(_ enabled: Bool) {
+        settings.hideTimedOutProxies = enabled
+        persistState()
+    }
+
+    public func focusActiveSearch() {
+        searchFocusTick += 1
     }
 
     // MARK: - Favorites & Select Fastest

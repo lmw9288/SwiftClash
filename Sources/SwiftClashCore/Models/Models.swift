@@ -270,6 +270,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var silentLaunch: Bool
     public var showInDock: Bool
     public var hideInfoNodes: Bool
+    public var sortProxiesByDelay: Bool
+    public var hideTimedOutProxies: Bool
     public var customMihomoPath: String
     public var delayTestURL: String
     public var delayTestTimeoutMs: Int
@@ -307,6 +309,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         silentLaunch: Bool = false,
         showInDock: Bool = false,
         hideInfoNodes: Bool = true,
+        sortProxiesByDelay: Bool = false,
+        hideTimedOutProxies: Bool = false,
         customMihomoPath: String = "",
         delayTestURL: String = "https://www.gstatic.com/generate_204",
         delayTestTimeoutMs: Int = 5000
@@ -331,6 +335,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.silentLaunch = silentLaunch
         self.showInDock = showInDock
         self.hideInfoNodes = hideInfoNodes
+        self.sortProxiesByDelay = sortProxiesByDelay
+        self.hideTimedOutProxies = hideTimedOutProxies
         self.customMihomoPath = customMihomoPath
         self.delayTestURL = delayTestURL
         self.delayTestTimeoutMs = delayTestTimeoutMs
@@ -358,6 +364,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.silentLaunch = try c.decodeIfPresent(Bool.self, forKey: .silentLaunch) ?? false
         self.showInDock = try c.decodeIfPresent(Bool.self, forKey: .showInDock) ?? false
         self.hideInfoNodes = try c.decodeIfPresent(Bool.self, forKey: .hideInfoNodes) ?? true
+        self.sortProxiesByDelay = try c.decodeIfPresent(Bool.self, forKey: .sortProxiesByDelay) ?? false
+        self.hideTimedOutProxies = try c.decodeIfPresent(Bool.self, forKey: .hideTimedOutProxies) ?? false
         self.customMihomoPath = try c.decodeIfPresent(String.self, forKey: .customMihomoPath) ?? ""
         self.delayTestURL = try c.decodeIfPresent(String.self, forKey: .delayTestURL) ?? "https://www.gstatic.com/generate_204"
         self.delayTestTimeoutMs = try c.decodeIfPresent(Int.self, forKey: .delayTestTimeoutMs) ?? 5000

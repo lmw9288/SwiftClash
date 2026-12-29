@@ -325,6 +325,8 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertFalse(state.settings.silentLaunch)
         XCTAssertFalse(state.settings.showInDock)
         XCTAssertTrue(state.settings.hideInfoNodes)
+        XCTAssertFalse(state.settings.sortProxiesByDelay)
+        XCTAssertFalse(state.settings.hideTimedOutProxies)
     }
 
     func testProxyNodeClassifierDetectsInfoNodes() {
