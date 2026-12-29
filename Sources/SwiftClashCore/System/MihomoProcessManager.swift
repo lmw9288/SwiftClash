@@ -74,16 +74,65 @@ public actor MihomoProcessManager {
         return Int(UInt16(bigEndian: boundAddr.sin_port))
     }
 
-    /// Returns `true` if `port` can be bound on both `127.0.0.1` and `0.0.0.0` (IPv4) without `SO_REUSEADDR`.
+    /// Returns `true` if no active TCP listener owns `port` and it can be bound with `SO_REUSEADDR`
+    /// (avoids false positives from lingering `TIME_WAIT` sockets after a proxy restart).
     public static func isLocalPortAvailable(_ port: Int) -> Bool {
         guard (1...65535).contains(port) else { return false }
-        return canBindIPv4(address: "127.0.0.1", port: port) && canBindIPv4(address: "0.0.0.0", port: port)
+        if hasActiveTCPListener(address: "127.0.0.1", port: port) {
+            return false
+        }
+        return canBindIPv4WithReuseAddr(address: "127.0.0.1", port: port)
     }
 
-    private static func canBindIPv4(address: String, port: Int) -> Bool {
+    private static func hasActiveTCPListener(address: String, port: Int) -> Bool {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { Darwin.close(fd) }
+
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port)).bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr(address))
+
+        let connectResult = withUnsafePointer(to: &addr) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if connectResult == 0 {
+            return true
+        }
+        guard errno == EINPROGRESS else {
+            return false
+        }
+
+        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        let polled = Darwin.poll(&pfd, 1, 150)
+        guard polled > 0 else {
+            return false
+        }
+
+        var soError: Int32 = 0
+        var len = socklen_t(MemoryLayout<Int32>.size)
+        if getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &len) == 0 {
+            return soError == 0
+        }
+        return false
+    }
+
+    private static func canBindIPv4WithReuseAddr(address: String, port: Int) -> Bool {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        var reuse: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
 
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -229,10 +278,11 @@ public actor MihomoProcessManager {
         }
 
         proc.terminationHandler = { [weak self] terminated in
+            let terminatedPID = terminated.processIdentifier
             let status = terminated.terminationStatus
             let wasUnexpected = status != 0 && status != 15 && status != 9
             Task {
-                await self?.handleTermination(status: status, unexpected: wasUnexpected, callback: onUnexpectedExit)
+                await self?.handleTermination(pid: terminatedPID, status: status, unexpected: wasUnexpected, callback: onUnexpectedExit)
             }
         }
 
@@ -275,7 +325,9 @@ public actor MihomoProcessManager {
         }
     }
 
-    private func handleTermination(status: Int32, unexpected: Bool, callback: @escaping @Sendable (Int32) -> Void) {
+    private func handleTermination(pid: Int32, status: Int32, unexpected: Bool, callback: @escaping @Sendable (Int32) -> Void) {
+        // Ignore stale exit callbacks from a previously stopped/restarted process.
+        guard self.activePID == pid else { return }
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
         stdoutPipe = nil
@@ -294,6 +346,7 @@ public actor MihomoProcessManager {
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
 
         if let proc = process, proc.isRunning {
+            proc.terminationHandler = nil
             let pid = proc.processIdentifier
             proc.terminate()
             let deadline = Date().addingTimeInterval(1.5)
