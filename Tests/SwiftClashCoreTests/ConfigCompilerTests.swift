@@ -231,4 +231,35 @@ final class ConfigCompilerTests: XCTestCase {
         XCTAssertEqual(withSniffer.components(separatedBy: "\nsniffer:").count - 1, 1)
         XCTAssertTrue(withSniffer.contains("sniffer:\n  enable: false"))
     }
+
+    func testCompilesCustomProxyGroups() {
+        let base = """
+        proxy-groups:
+          - name: Main
+            type: select
+            proxies:
+              - US-1
+              - SG-1
+        rules:
+          - MATCH,Main
+        """
+        let groups = [
+            CustomProxyGroup(name: "AI-Fast", type: .urlTest, proxies: ["US-1", "SG-1"], interval: 180),
+            CustomProxyGroup(enabled: false, name: "DisabledGroup", type: .select, proxies: ["US-1"])
+        ]
+        let compiled = ConfigCompiler.compile(
+            baseYAML: base,
+            customRules: [],
+            customProxyGroups: groups,
+            rawOverrideYAML: "",
+            settings: AppSettings(),
+            controllerPort: 19090,
+            controllerSecret: "sec"
+        )
+        XCTAssertTrue(compiled.contains("- name: 'AI-Fast'"))
+        XCTAssertTrue(compiled.contains("type: url-test"))
+        XCTAssertTrue(compiled.contains("interval: 180"))
+        XCTAssertTrue(compiled.contains("- 'US-1'"))
+        XCTAssertFalse(compiled.contains("DisabledGroup"))
+    }
 }

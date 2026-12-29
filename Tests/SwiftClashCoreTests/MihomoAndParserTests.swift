@@ -270,6 +270,59 @@ final class MihomoAndParserTests: XCTestCase {
         )
     }
 
+    func testRuleTesterEvaluationAndNormalization() {
+        XCTAssertEqual(RuleTester.normalizeHost("https://api.github.com:443/repos/a/b?x=1"), "api.github.com")
+        XCTAssertEqual(RuleTester.normalizeHost("example.com/path"), "example.com")
+        XCTAssertEqual(RuleTester.normalizeHost("10.0.0.5:8080"), "10.0.0.5")
+
+        let rules = [
+            MihomoRuleItem(type: "PROCESS-NAME", payload: "language_server", proxy: "US-Group"),
+            MihomoRuleItem(type: "DOMAIN", payload: "exact.example.com", proxy: "DIRECT"),
+            MihomoRuleItem(type: "DOMAIN-SUFFIX", payload: "mempool.com", proxy: "DIRECT"),
+            MihomoRuleItem(type: "IP-CIDR", payload: "10.0.0.0/8", proxy: "DIRECT"),
+            MihomoRuleItem(type: "RuleSet", payload: "cn_domain", proxy: "DIRECT"),
+            MihomoRuleItem(type: "MATCH", payload: "", proxy: "US-Group")
+        ]
+        let nodes: [String: MihomoProxyNode] = [
+            "US-Group": MihomoProxyNode(name: "US-Group", type: "Selector", now: "LA-1", all: ["LA-1"]),
+            "LA-1": MihomoProxyNode(name: "LA-1", type: "Vless", alive: true)
+        ]
+
+        let procMatch = RuleTester.evaluate(query: "daily-cloudcode-pa.googleapis.com", processName: "language_server", rules: rules, nodes: nodes)
+        XCTAssertEqual(procMatch?.rule.type, "PROCESS-NAME")
+        XCTAssertEqual(procMatch?.exitChain, ["US-Group", "LA-1"])
+        XCTAssertFalse(procMatch?.hasUncertainRuleSet ?? true)
+
+        let suffixMatch = RuleTester.evaluate(query: "https://devops.mempool.com/jobs", rules: rules, nodes: nodes)
+        XCTAssertEqual(suffixMatch?.rule.payload, "mempool.com")
+        XCTAssertEqual(suffixMatch?.exitChain, ["DIRECT"])
+
+        let cidrMatch = RuleTester.evaluate(query: "10.12.3.4", rules: rules, nodes: nodes)
+        XCTAssertEqual(cidrMatch?.rule.type, "IP-CIDR")
+        XCTAssertEqual(cidrMatch?.exitChain, ["DIRECT"])
+
+        let fallbackMatch = RuleTester.evaluate(query: "example.org", rules: rules, nodes: nodes)
+        XCTAssertEqual(fallbackMatch?.rule.type, "MATCH")
+        XCTAssertTrue(fallbackMatch?.hasUncertainRuleSet ?? false)
+        XCTAssertEqual(fallbackMatch?.exitChain, ["US-Group", "LA-1"])
+    }
+
+    func testPersistedStateBackwardsCompatibleDecoding() throws {
+        let legacy = """
+        {
+          "profiles": [],
+          "customRules": [],
+          "rawOverrideYAML": "",
+          "settings": {},
+          "systemProxyWasActiveByUs": false
+        }
+        """
+        let state = try JSONDecoder().decode(AppPersistedState.self, from: Data(legacy.utf8))
+        XCTAssertTrue(state.customProxyGroups.isEmpty)
+        XCTAssertTrue(state.settings.favoriteProxies.isEmpty)
+        XCTAssertEqual(state.settings.profileAutoUpdateHours, 0)
+    }
+
     func testMihomoRuntimeConfigAndHelperCredentialsDecoding() throws {
         let cfgJSON = """
         {

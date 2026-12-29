@@ -50,6 +50,7 @@ public enum ConfigCompiler {
     public static func compile(
         baseYAML: String?,
         customRules: [CustomRule],
+        customProxyGroups: [CustomProxyGroup] = [],
         rawOverrideYAML: String,
         settings: AppSettings,
         controllerPort: Int,
@@ -81,6 +82,17 @@ public enum ConfigCompiler {
                     replaceOrAppend(section: overrideSection, in: &sections)
                 }
             }
+        }
+
+        // 1b. Append visual custom proxy groups (no raw YAML needed).
+        let enabledGroups = customProxyGroups.filter { group in
+            group.enabled
+                && !group.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !group.proxies.isEmpty
+        }
+        if !enabledGroups.isEmpty {
+            let groupLines = serializeCustomProxyGroups(enabledGroups)
+            appendProxyGroups(groupLines, in: &sections)
         }
 
         // 2. Strip keys owned by App runtime settings (preserve `dns` unless TUN needs it).
@@ -253,6 +265,32 @@ public enum ConfigCompiler {
         let key = String(line[..<colonIdx]).trimmingCharacters(in: .whitespaces)
         guard !key.isEmpty else { return nil }
         return key
+    }
+
+    private static func serializeCustomProxyGroups(_ groups: [CustomProxyGroup]) -> [String] {
+        var lines: [String] = []
+        for group in groups {
+            let name = yamlSingleQuoted(group.name.trimmingCharacters(in: .whitespacesAndNewlines))
+            lines.append("  - name: \(name)")
+            lines.append("    type: \(group.type.rawValue)")
+            if group.type == .urlTest || group.type == .fallback {
+                let url = yamlSingleQuoted(group.testURL.trimmingCharacters(in: .whitespacesAndNewlines))
+                lines.append("    url: \(url)")
+                lines.append("    interval: \(max(30, group.interval))")
+            }
+            lines.append("    proxies:")
+            for proxy in group.proxies {
+                let trimmed = proxy.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    lines.append("      - \(yamlSingleQuoted(trimmed))")
+                }
+            }
+        }
+        return lines
+    }
+
+    private static func yamlSingleQuoted(_ value: String) -> String {
+        "'\(value.replacingOccurrences(of: "'", with: "''"))'"
     }
 
     private static func replaceOrAppend(section: CompiledSection, in sections: inout [CompiledSection]) {

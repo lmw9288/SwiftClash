@@ -265,6 +265,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var showSpeedInMenuBar: Bool
     public var autoRefreshOnWake: Bool
     public var closeConnectionsOnProxySwitch: Bool
+    public var favoriteProxies: [String]
+    public var profileAutoUpdateHours: Int
     public var customMihomoPath: String
     public var delayTestURL: String
     public var delayTestTimeoutMs: Int
@@ -297,6 +299,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         showSpeedInMenuBar: Bool = false,
         autoRefreshOnWake: Bool = true,
         closeConnectionsOnProxySwitch: Bool = true,
+        favoriteProxies: [String] = [],
+        profileAutoUpdateHours: Int = 0,
         customMihomoPath: String = "",
         delayTestURL: String = "https://www.gstatic.com/generate_204",
         delayTestTimeoutMs: Int = 5000
@@ -316,6 +320,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.showSpeedInMenuBar = showSpeedInMenuBar
         self.autoRefreshOnWake = autoRefreshOnWake
         self.closeConnectionsOnProxySwitch = closeConnectionsOnProxySwitch
+        self.favoriteProxies = favoriteProxies
+        self.profileAutoUpdateHours = profileAutoUpdateHours
         self.customMihomoPath = customMihomoPath
         self.delayTestURL = delayTestURL
         self.delayTestTimeoutMs = delayTestTimeoutMs
@@ -338,9 +344,73 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.showSpeedInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showSpeedInMenuBar) ?? false
         self.autoRefreshOnWake = try c.decodeIfPresent(Bool.self, forKey: .autoRefreshOnWake) ?? true
         self.closeConnectionsOnProxySwitch = try c.decodeIfPresent(Bool.self, forKey: .closeConnectionsOnProxySwitch) ?? true
+        self.favoriteProxies = try c.decodeIfPresent([String].self, forKey: .favoriteProxies) ?? []
+        self.profileAutoUpdateHours = try c.decodeIfPresent(Int.self, forKey: .profileAutoUpdateHours) ?? 0
         self.customMihomoPath = try c.decodeIfPresent(String.self, forKey: .customMihomoPath) ?? ""
         self.delayTestURL = try c.decodeIfPresent(String.self, forKey: .delayTestURL) ?? "https://www.gstatic.com/generate_204"
         self.delayTestTimeoutMs = try c.decodeIfPresent(Int.self, forKey: .delayTestTimeoutMs) ?? 5000
+    }
+}
+
+public enum CustomProxyGroupType: String, Codable, CaseIterable, Identifiable, Sendable {
+    case select
+    case urlTest = "url-test"
+    case fallback
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .select: return "手动选择 (select)"
+        case .urlTest: return "自动测速 (url-test)"
+        case .fallback: return "故障转移 (fallback)"
+        }
+    }
+}
+
+public struct CustomProxyGroup: Codable, Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var enabled: Bool
+    public var name: String
+    public var type: CustomProxyGroupType
+    public var proxies: [String]
+    public var testURL: String
+    public var interval: Int
+
+    public init(
+        id: UUID = UUID(),
+        enabled: Bool = true,
+        name: String,
+        type: CustomProxyGroupType = .select,
+        proxies: [String] = [],
+        testURL: String = "https://www.gstatic.com/generate_204",
+        interval: Int = 300
+    ) {
+        self.id = id
+        self.enabled = enabled
+        self.name = name
+        self.type = type
+        self.proxies = proxies
+        self.testURL = testURL
+        self.interval = interval
+    }
+}
+
+public enum ProfileAutoUpdateInterval: Int, Codable, CaseIterable, Identifiable, Sendable {
+    case disabled = 0
+    case every6Hours = 6
+    case every12Hours = 12
+    case every24Hours = 24
+
+    public var id: Int { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .disabled: return "关闭"
+        case .every6Hours: return "每 6 小时"
+        case .every12Hours: return "每 12 小时"
+        case .every24Hours: return "每 24 小时"
+        }
     }
 }
 
@@ -348,6 +418,7 @@ public struct AppPersistedState: Codable, Equatable, Sendable {
     public var profiles: [Profile]
     public var activeProfileId: UUID?
     public var customRules: [CustomRule]
+    public var customProxyGroups: [CustomProxyGroup]
     public var rawOverrideYAML: String
     public var settings: AppSettings
     public var systemProxyWasActiveByUs: Bool
@@ -356,6 +427,7 @@ public struct AppPersistedState: Codable, Equatable, Sendable {
         profiles: [Profile] = [],
         activeProfileId: UUID? = nil,
         customRules: [CustomRule] = [],
+        customProxyGroups: [CustomProxyGroup] = [],
         rawOverrideYAML: String = "",
         settings: AppSettings = AppSettings(),
         systemProxyWasActiveByUs: Bool = false
@@ -363,9 +435,21 @@ public struct AppPersistedState: Codable, Equatable, Sendable {
         self.profiles = profiles
         self.activeProfileId = activeProfileId
         self.customRules = customRules
+        self.customProxyGroups = customProxyGroups
         self.rawOverrideYAML = rawOverrideYAML
         self.settings = settings
         self.systemProxyWasActiveByUs = systemProxyWasActiveByUs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.profiles = try c.decodeIfPresent([Profile].self, forKey: .profiles) ?? []
+        self.activeProfileId = try c.decodeIfPresent(UUID.self, forKey: .activeProfileId)
+        self.customRules = try c.decodeIfPresent([CustomRule].self, forKey: .customRules) ?? []
+        self.customProxyGroups = try c.decodeIfPresent([CustomProxyGroup].self, forKey: .customProxyGroups) ?? []
+        self.rawOverrideYAML = try c.decodeIfPresent(String.self, forKey: .rawOverrideYAML) ?? ""
+        self.settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
+        self.systemProxyWasActiveByUs = try c.decodeIfPresent(Bool.self, forKey: .systemProxyWasActiveByUs) ?? false
     }
 }
 
@@ -546,6 +630,128 @@ public enum ProxyChainResolver {
         let chain = resolveSelectionChain(for: name, in: nodes, maxDepth: maxDepth)
         guard let leafName = chain.last else { return initial }
         return nodes[leafName]
+    }
+}
+
+public struct RuleMatchResult: Equatable, Sendable {
+    public let host: String
+    public let rule: MihomoRuleItem
+    public let exitChain: [String]
+    public let hasUncertainRuleSet: Bool
+
+    public init(host: String, rule: MihomoRuleItem, exitChain: [String], hasUncertainRuleSet: Bool) {
+        self.host = host
+        self.rule = rule
+        self.exitChain = exitChain
+        self.hasUncertainRuleSet = hasUncertainRuleSet
+    }
+}
+
+public enum RuleTester {
+    public static func normalizeHost(_ input: String) -> String {
+        var trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains("://"), let url = URL(string: trimmed), let host = url.host, !host.isEmpty {
+            return host.lowercased()
+        }
+        // Strip path/query/fragment if user pasted e.g. "github.com/org/repo"
+        if let slash = trimmed.firstIndex(of: "/") {
+            trimmed = String(trimmed[..<slash])
+        }
+        if let q = trimmed.firstIndex(of: "?") {
+            trimmed = String(trimmed[..<q])
+        }
+        if let hash = trimmed.firstIndex(of: "#") {
+            trimmed = String(trimmed[..<hash])
+        }
+        // Strip port on IPv4/domain (skip bare IPv6 literals)
+        if trimmed.filter({ $0 == ":" }).count == 1, let colon = trimmed.firstIndex(of: ":") {
+            trimmed = String(trimmed[..<colon])
+        }
+        return trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func evaluate(
+        query: String,
+        processName: String = "",
+        rules: [MihomoRuleItem],
+        nodes: [String: MihomoProxyNode]
+    ) -> RuleMatchResult? {
+        let host = normalizeHost(query)
+        let proc = processName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !host.isEmpty || !proc.isEmpty else { return nil }
+
+        let ipv4 = parseIPv4(host)
+        var sawUncertainRuleSet = false
+
+        for rule in rules {
+            let type = rule.type.uppercased()
+            let payload = rule.payload.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lowerPayload = payload.lowercased()
+
+            var matched = false
+            switch type {
+            case "DOMAIN":
+                matched = !host.isEmpty && host == lowerPayload
+            case "DOMAIN-SUFFIX":
+                matched = !host.isEmpty && (host == lowerPayload || host.hasSuffix(".\(lowerPayload)"))
+            case "DOMAIN-KEYWORD":
+                matched = !host.isEmpty && host.contains(lowerPayload)
+            case "PROCESS-NAME":
+                matched = !proc.isEmpty && proc == lowerPayload
+            case "IP-CIDR", "IP-CIDR6":
+                if let ip = ipv4, matchesIPv4CIDR(ip: ip, cidr: payload) {
+                    matched = true
+                }
+            case "RULESET", "RULE-SET", "GEOIP", "GEOSITE":
+                sawUncertainRuleSet = true
+            case "MATCH":
+                matched = true
+            default:
+                break
+            }
+
+            if matched {
+                let target = rule.proxy
+                let chain: [String]
+                if target == "DIRECT" || target == "REJECT" {
+                    chain = [target]
+                } else {
+                    chain = [target] + ProxyChainResolver.resolveSelectionChain(for: target, in: nodes)
+                }
+                return RuleMatchResult(
+                    host: host,
+                    rule: rule,
+                    exitChain: chain,
+                    hasUncertainRuleSet: sawUncertainRuleSet
+                )
+            }
+        }
+        return nil
+    }
+
+    private static func parseIPv4(_ str: String) -> UInt32? {
+        let parts = str.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var result: UInt32 = 0
+        for part in parts {
+            guard let byte = UInt8(part) else { return nil }
+            result = (result << 8) | UInt32(byte)
+        }
+        return result
+    }
+
+    private static func matchesIPv4CIDR(ip: UInt32, cidr: String) -> Bool {
+        let parts = cidr.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2,
+              let network = parseIPv4(String(parts[0])),
+              let prefix = Int(parts[1]),
+              (0...32).contains(prefix) else {
+            return false
+        }
+        if prefix == 0 { return true }
+        let mask = UInt32.max << UInt32(32 - prefix)
+        return (ip & mask) == (network & mask)
     }
 }
 
