@@ -36,16 +36,14 @@ public enum DashboardTab: String, CaseIterable, Identifiable, Sendable {
 
 struct MainWindowView: View {
     @Bindable var state: AppState
-    @State private var selectedTab: DashboardTab
 
-    init(state: AppState, initialTab: DashboardTab = .proxies) {
+    init(state: AppState) {
         self.state = state
-        self._selectedTab = State(initialValue: initialTab)
     }
 
     var body: some View {
         NavigationSplitView {
-            List(DashboardTab.allCases, selection: $selectedTab) { tab in
+            List(DashboardTab.allCases, selection: $state.selectedTab) { tab in
                 Label(tab.title, systemImage: tab.icon)
                     .tag(tab)
             }
@@ -73,7 +71,7 @@ struct MainWindowView: View {
                 }
 
                 Group {
-                    switch selectedTab {
+                    switch state.selectedTab {
                     case .proxies: ProxiesView(state: state)
                     case .connections: ConnectionsView(state: state)
                     case .rules: RulesView(state: state)

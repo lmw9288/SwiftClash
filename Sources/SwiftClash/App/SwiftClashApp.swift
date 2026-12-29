@@ -10,7 +10,9 @@ struct SwiftClashMain {
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
-        app.run()
+        withExtendedLifetime(delegate) {
+            app.run()
+        }
     }
 }
 
@@ -20,7 +22,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem!
     private var popover = NSPopover()
     private var mainWindow: NSWindow?
-    private var selectedTab: DashboardTab = .proxies
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -35,10 +36,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.openMainWindow(tab: tab)
         }
 
+        openMainWindow(tab: .proxies)
+
         Task {
             await appState.bootstrap()
             updateStatusItemAppearance()
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openMainWindow(tab: nil)
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -212,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func openMainWindow(tab: DashboardTab? = nil) {
         if let tab {
-            selectedTab = tab
+            appState.selectedTab = tab
         }
 
         if let window = mainWindow {
@@ -222,7 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
 
-        let rootView = MainWindowView(state: appState, initialTab: selectedTab)
+        let rootView = MainWindowView(state: appState)
         let hosting = NSHostingController(rootView: rootView)
         let window = NSWindow(contentViewController: hosting)
         window.title = "SwiftClash"

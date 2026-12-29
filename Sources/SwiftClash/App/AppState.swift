@@ -38,6 +38,7 @@ public final class AppState {
     public var settings: AppSettings = AppSettings()
 
     // MARK: - Runtime State
+    public var selectedTab: DashboardTab = .proxies
     public var coreStatus: CoreStatus = .stopped
     public var coreVersion: String = ""
     public var binaryPath: String?
