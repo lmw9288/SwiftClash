@@ -173,16 +173,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "SwiftClash")
         image?.isTemplate = true
         button.image = image
-        button.imagePosition = .imageLeading
 
         if let speedText = appState.menuBarSpeedText {
             let font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+            statusItem.length = NSStatusItem.variableLength
+            button.imagePosition = .imageLeading
             button.attributedTitle = NSAttributedString(
                 string: " \(speedText)",
                 attributes: [.font: font]
             )
         } else {
+            button.attributedTitle = NSAttributedString(string: "")
             button.title = ""
+            button.imagePosition = .imageOnly
+            statusItem.length = NSStatusItem.squareLength
         }
     }
 
@@ -232,6 +236,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         proxyItem.state = appState.settings.systemProxyEnabled ? .on : .off
         menu.addItem(proxyItem)
 
+        let speedItem = NSMenuItem(title: "顶栏显示实时流量", action: #selector(toggleMenuBarSpeedFromMenu), keyEquivalent: "")
+        speedItem.target = self
+        speedItem.state = appState.settings.showSpeedInMenuBar ? .on : .off
+        menu.addItem(speedItem)
+
         let copyItem = NSMenuItem(title: "复制终端代理命令", action: #selector(copyTerminalProxyFromMenu), keyEquivalent: "")
         copyItem.target = self
         menu.addItem(copyItem)
@@ -266,6 +275,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func toggleSystemProxyFromMenu() {
         Task { await appState.toggleSystemProxy() }
+    }
+
+    @objc private func toggleMenuBarSpeedFromMenu() {
+        appState.setShowSpeedInMenuBar(!appState.settings.showSpeedInMenuBar)
     }
 
     @objc private func copyTerminalProxyFromMenu() {

@@ -228,6 +228,7 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertEqual(decoded.mixedPort, 7897)
         XCTAssertTrue(decoded.proxyGuardEnabled)
         XCTAssertFalse(decoded.privilegedCoreEnabled)
+        XCTAssertFalse(AppSettings().showSpeedInMenuBar)
         XCTAssertEqual(decoded.bypassDomains, ["localhost"])
     }
 

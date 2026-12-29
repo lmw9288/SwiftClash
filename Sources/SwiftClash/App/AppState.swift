@@ -1383,6 +1383,12 @@ public final class AppState {
         }
     }
 
+    public func setShowSpeedInMenuBar(_ enabled: Bool) {
+        settings.showSpeedInMenuBar = enabled
+        persistState()
+        onStatusBarNeedsUpdate?()
+    }
+
     // MARK: - Utilities
 
     public func copyTerminalProxyCommand() {

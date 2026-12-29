@@ -293,7 +293,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         tunStack: TunStack = .gvisor,
         dnsMode: DnsMode = .fakeIP,
         bypassDomains: [String] = AppSettings.defaultBypassDomains,
-        showSpeedInMenuBar: Bool = true,
+        showSpeedInMenuBar: Bool = false,
         autoRefreshOnWake: Bool = true,
         customMihomoPath: String = "",
         delayTestURL: String = "https://www.gstatic.com/generate_204",
@@ -332,7 +332,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.tunStack = try c.decodeIfPresent(TunStack.self, forKey: .tunStack) ?? .gvisor
         self.dnsMode = try c.decodeIfPresent(DnsMode.self, forKey: .dnsMode) ?? .fakeIP
         self.bypassDomains = try c.decodeIfPresent([String].self, forKey: .bypassDomains) ?? AppSettings.defaultBypassDomains
-        self.showSpeedInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showSpeedInMenuBar) ?? true
+        self.showSpeedInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showSpeedInMenuBar) ?? false
         self.autoRefreshOnWake = try c.decodeIfPresent(Bool.self, forKey: .autoRefreshOnWake) ?? true
         self.customMihomoPath = try c.decodeIfPresent(String.self, forKey: .customMihomoPath) ?? ""
         self.delayTestURL = try c.decodeIfPresent(String.self, forKey: .delayTestURL) ?? "https://www.gstatic.com/generate_204"

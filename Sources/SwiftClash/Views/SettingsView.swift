@@ -295,13 +295,9 @@ struct SettingsView: View {
                 set: { state.toggleLaunchAtLogin($0) }
             ))
 
-            Toggle("在菜单栏显示实时网速", isOn: Binding(
+            Toggle("顶栏显示实时流量", isOn: Binding(
                 get: { state.settings.showSpeedInMenuBar },
-                set: { newVal in
-                    state.settings.showSpeedInMenuBar = newVal
-                    state.persistState()
-                    state.onStatusBarNeedsUpdate?()
-                }
+                set: { state.setShowSpeedInMenuBar($0) }
             ))
 
             Toggle("休眠唤醒后自动刷新代理状态", isOn: Binding(
