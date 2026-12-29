@@ -141,6 +141,7 @@ public final class AppState {
     public var usageTimeRange: UsageTimeRange = .today
     public var usageBreakdownTabRaw: String = "process"
     public var usageSampleHistory: [MihomoTraffic] = []
+    public var isConnectionsStreamAlive: Bool = false
 
     // MARK: - Dependencies
     public let storage = AppStorage()
@@ -2348,7 +2349,7 @@ public final class AppState {
 
     private func saveUsageIfDue(force: Bool = false) {
         let now = Date()
-        guard force || now.timeIntervalSince(lastUsageSaveDate) >= 30 else { return }
+        guard force || now.timeIntervalSince(lastUsageSaveDate) >= 15 else { return }
         lastUsageSaveDate = now
         var pruned = usageTracker.store
         pruned.prune()
@@ -2399,6 +2400,7 @@ public final class AppState {
                 self.totalUpload = snap.uploadTotal ?? 0
                 self.totalDownload = snap.downloadTotal ?? 0
                 self.coreMemory = snap.memory ?? 0
+                self.isConnectionsStreamAlive = true
 
                 if self.usageTracker.ingest(snapshot: snap) {
                     self.usageStore = self.usageTracker.store
@@ -2431,6 +2433,7 @@ public final class AppState {
 
     private func stopStreams() {
         isLogStreamActive = false
+        isConnectionsStreamAlive = false
         for task in streamTasks {
             task.cancel()
         }

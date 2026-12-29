@@ -67,6 +67,18 @@ struct UsageView: View {
             Text("流量与用量统计")
                 .font(.title3.weight(.semibold))
 
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(state.isConnectionsStreamAlive ? Color.green : Color.orange)
+                    .frame(width: 6.5, height: 6.5)
+                Text(state.isConnectionsStreamAlive ? "实时统计中" : "等待连接...")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(SCTheme.subtleSurface))
+
             Spacer()
 
             Picker("时间范围", selection: $state.usageTimeRange) {
@@ -121,6 +133,10 @@ struct UsageView: View {
                 Spacer()
 
                 if profile.isRemote {
+                    Text("更新于 \(profile.updatedAt.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+
                     Button {
                         Task { await state.refreshProfile(profile) }
                     } label: {
