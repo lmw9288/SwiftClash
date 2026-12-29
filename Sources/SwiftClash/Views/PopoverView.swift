@@ -372,12 +372,13 @@ struct PopoverView: View {
                             .font(.subheadline.weight(.medium))
                             .lineLimit(1)
                         Spacer()
-                        if let now = group.now {
-                            Text(now)
+                        let chain = ProxyChainResolver.resolveSelectionChain(for: group.name, in: state.proxyNodes)
+                        if !chain.isEmpty {
+                            Text(chain.joined(separator: " → "))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                                .frame(maxWidth: 120, alignment: .trailing)
+                                .frame(maxWidth: 150, alignment: .trailing)
                         }
                     }
                     .contentShape(Rectangle())
