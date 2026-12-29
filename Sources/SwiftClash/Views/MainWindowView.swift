@@ -136,6 +136,18 @@ struct MainWindowView: View {
                 .tint(state.settings.systemProxyEnabled ? .blue : .secondary)
 
                 Button {
+                    Task { await state.testProxyConnectivity() }
+                } label: {
+                    if state.isTestingConnectivity {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("测连通", systemImage: "bolt.horizontal")
+                    }
+                }
+                .disabled(state.isTestingConnectivity)
+                .help("通过 SwiftClash 代理端口测试外网连通性")
+
+                Button {
                     state.copyTerminalProxyCommand()
                 } label: {
                     Label("复制代理", systemImage: "terminal")

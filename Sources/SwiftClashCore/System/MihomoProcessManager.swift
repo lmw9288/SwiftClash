@@ -30,6 +30,7 @@ public actor MihomoProcessManager {
 
     public private(set) var activePort: Int?
     public private(set) var activeSecret: String?
+    public private(set) var activePID: Int32?
     public private(set) var isRunning: Bool = false
 
     public init(pidFileURL: URL) {
@@ -248,9 +249,30 @@ public actor MihomoProcessManager {
         self.stderrPipe = errPipe
         self.activePort = port
         self.activeSecret = secret
+        self.activePID = proc.processIdentifier
         self.isRunning = true
 
         try? String(proc.processIdentifier).write(to: pidFileURL, atomically: true, encoding: .utf8)
+    }
+
+    /// Returns `true` only if **this exact managed `mihomo` PID** is listening on TCP `port`.
+    public func isListening(on port: Int) -> Bool {
+        guard let pid = activePID, kill(pid, 0) == 0 else { return false }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        task.arguments = ["-nP", "-a", "-p", String(pid), "-iTCP:\(port)", "-sTCP:LISTEN"]
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        do {
+            try task.run()
+            task.waitUntilExit()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let output = String(data: data, encoding: .utf8) ?? ""
+            return output.contains("LISTEN")
+        } catch {
+            return false
+        }
     }
 
     private func handleTermination(status: Int32, unexpected: Bool, callback: @escaping @Sendable (Int32) -> Void) {
@@ -259,6 +281,7 @@ public actor MihomoProcessManager {
         stdoutPipe = nil
         stderrPipe = nil
         process = nil
+        activePID = nil
         isRunning = false
         try? FileManager.default.removeItem(at: pidFileURL)
         if unexpected {
@@ -287,6 +310,7 @@ public actor MihomoProcessManager {
         stderrPipe = nil
         activePort = nil
         activeSecret = nil
+        activePID = nil
         isRunning = false
         try? FileManager.default.removeItem(at: pidFileURL)
     }

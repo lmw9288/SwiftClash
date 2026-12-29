@@ -19,6 +19,9 @@ struct SettingsView: View {
             bypassText = state.settings.bypassDomains.joined(separator: "\n")
             portText = String(state.settings.mixedPort)
         }
+        .onChange(of: state.settings.mixedPort) { _, newValue in
+            portText = String(newValue)
+        }
     }
 
     // MARK: - Core Binary
@@ -91,12 +94,23 @@ struct SettingsView: View {
                         .frame(width: 90)
                         .textFieldStyle(.roundedBorder)
                     Button("应用") {
-                        if let port = Int(portText), (1024...65535).contains(port) {
-                            state.settings.mixedPort = port
-                            Task { await state.applyConfigAndReload() }
+                        if let port = Int(portText) {
+                            Task { await state.updateMixedPort(port) }
                         }
                     }
                     .controlSize(.small)
+
+                    Button {
+                        Task { await state.testProxyConnectivity() }
+                    } label: {
+                        if state.isTestingConnectivity {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Text("测试代理连通")
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(state.isTestingConnectivity)
                 }
             }
 

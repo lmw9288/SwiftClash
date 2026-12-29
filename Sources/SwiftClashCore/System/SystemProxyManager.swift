@@ -11,10 +11,59 @@ public enum SystemProxyError: LocalizedError, Sendable {
     }
 }
 
+public struct ScutilProxyStatus: Equatable, Sendable {
+    public let httpEnabled: Bool
+    public let httpPort: Int?
+    public let httpsEnabled: Bool
+    public let httpsPort: Int?
+
+    public init(httpEnabled: Bool, httpPort: Int?, httpsEnabled: Bool, httpsPort: Int?) {
+        self.httpEnabled = httpEnabled
+        self.httpPort = httpPort
+        self.httpsEnabled = httpsEnabled
+        self.httpsPort = httpsPort
+    }
+}
+
 public actor SystemProxyManager {
     private static let networksetupPath = "/usr/sbin/networksetup"
 
     public init() {}
+
+    public func currentStatus() -> ScutilProxyStatus {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/scutil")
+        proc.arguments = ["--proxy"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let output = String(data: data, encoding: .utf8) ?? ""
+            return Self.parseScutilProxyOutput(output)
+        } catch {
+            return ScutilProxyStatus(httpEnabled: false, httpPort: nil, httpsEnabled: false, httpsPort: nil)
+        }
+    }
+
+    public static func parseScutilProxyOutput(_ output: String) -> ScutilProxyStatus {
+        var values: [String: String] = [:]
+        for line in output.split(separator: "\n") {
+            let parts = line.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let key = parts[0].trimmingCharacters(in: .whitespaces)
+            let val = parts[1].trimmingCharacters(in: .whitespaces)
+            values[key] = val
+        }
+        return ScutilProxyStatus(
+            httpEnabled: values["HTTPEnable"] == "1",
+            httpPort: values["HTTPPort"].flatMap(Int.init),
+            httpsEnabled: values["HTTPSEnable"] == "1",
+            httpsPort: values["HTTPSPort"].flatMap(Int.init)
+        )
+    }
 
     public func listEnabledServices() -> [String] {
         Self.listEnabledServicesSync()

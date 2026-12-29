@@ -57,6 +57,7 @@ public final class AppState {
     public var isTestingGroup: Set<String> = []
     public var isRefreshingProfile: Bool = false
     public var isDownloadingCore: Bool = false
+    public var isTestingConnectivity: Bool = false
     public var isLogsPaused: Bool = false
     public var launchAtLogin: Bool = false
 
@@ -196,7 +197,8 @@ public final class AppState {
                 let newPort = MihomoProcessManager.resolveAvailableProxyPort(preferred: oldPort)
                 settings.mixedPort = newPort
                 persistState()
-                let msg = "端口 \(oldPort) 已被其他程序占用，已自动切换至 \(newPort)"
+                let msg = "端口 \(oldPort) 正被其他程序（如 Clash Verge）占用，已自动改用端口 \(newPort)"
+                errorBanner = msg
                 appendLocalLog(level: "warning", message: msg)
                 showToast(msg)
             }
@@ -265,14 +267,21 @@ public final class AppState {
             coreStatus = .running(proxyPort: settings.mixedPort, controllerPort: port)
             appendLocalLog(level: "info", message: "Mihomo \(version.version) 启动成功 (代理端口 \(settings.mixedPort), 控制 127.0.0.1:\(port))")
 
-            // Verify Mihomo actually bound the proxy port.
-            if MihomoProcessManager.isLocalPortAvailable(settings.mixedPort) {
-                let portErr = "Mihomo 控制接口已启动，但未能监听代理端口 \(settings.mixedPort)，请在「日志」中查看原因"
-                errorBanner = portErr
-                appendLocalLog(level: "error", message: portErr)
+            // Verify **our own** Mihomo PID actually bound the proxy port.
+            var listening = false
+            for _ in 0..<10 {
+                if await processManager.isListening(on: settings.mixedPort) {
+                    listening = true
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(100))
             }
 
-            if settings.systemProxyEnabled {
+            if !listening {
+                let portErr = "SwiftClash 的 Mihomo 未能监听代理端口 \(settings.mixedPort)，请在「日志」中查看原因"
+                errorBanner = portErr
+                appendLocalLog(level: "error", message: portErr)
+            } else if settings.systemProxyEnabled {
                 do {
                     try await systemProxyManager.enable(
                         port: settings.mixedPort,
@@ -377,7 +386,14 @@ public final class AppState {
             )
             try storage.writeRuntimeConfig(compiled)
             try await client.reloadConfig(path: storage.runtimeConfigURL.path)
+            coreStatus = .running(proxyPort: settings.mixedPort, controllerPort: port)
             errorBanner = nil
+
+            // Confirm our own mihomo PID is still listening on `settings.mixedPort`.
+            if await !processManager.isListening(on: settings.mixedPort) {
+                await restartCore()
+                return
+            }
 
             if settings.systemProxyEnabled {
                 try? await systemProxyManager.enable(
@@ -386,10 +402,45 @@ public final class AppState {
                 )
             }
             await refreshProxiesAndRules()
+            onStatusBarNeedsUpdate?()
             showToast("配置已校验并热重载")
         } catch {
             errorBanner = error.localizedDescription
             appendLocalLog(level: "error", message: error.localizedDescription)
+        }
+    }
+
+    public func updateMixedPort(_ newPort: Int) async {
+        guard (1024...65535).contains(newPort) else {
+            errorBanner = "端口号必须在 1024~65535 之间"
+            return
+        }
+
+        if newPort == settings.mixedPort {
+            let alreadyListening = await processManager.isListening(on: newPort)
+            if alreadyListening {
+                showToast("当前已监听端口 \(newPort)")
+                return
+            }
+        }
+
+        if newPort != settings.mixedPort && !MihomoProcessManager.isLocalPortAvailable(newPort) {
+            errorBanner = "端口 \(newPort) 正被其他程序（如 Clash Verge）占用，请先完全退出后再切换"
+            return
+        }
+
+        settings.mixedPort = newPort
+        persistState()
+        await restartCore()
+
+        if await processManager.isListening(on: newPort) {
+            if settings.systemProxyEnabled {
+                try? await systemProxyManager.enable(
+                    port: newPort,
+                    bypassDomains: settings.bypassDomains
+                )
+            }
+            showToast("已切换并监听端口 \(newPort)")
         }
     }
 
@@ -411,17 +462,32 @@ public final class AppState {
 
     public func toggleSystemProxy() async {
         let target = !settings.systemProxyEnabled
-        if target && !coreStatus.isRunning {
-            errorBanner = "请先启动 mihomo 内核后再开启系统代理"
-            return
-        }
-        settings.systemProxyEnabled = target
         if target {
+            if !coreStatus.isRunning {
+                errorBanner = "请先启动 mihomo 内核后再开启系统代理"
+                return
+            }
+
+            if await !processManager.isListening(on: settings.mixedPort) {
+                await restartCore()
+                if await !processManager.isListening(on: settings.mixedPort) {
+                    errorBanner = "SwiftClash 未能监听端口 \(settings.mixedPort)（可能被其他程序占用），已阻止开启系统代理以免断网"
+                    return
+                }
+            }
+
             do {
                 try await systemProxyManager.enable(
                     port: settings.mixedPort,
                     bypassDomains: settings.bypassDomains
                 )
+                let status = await systemProxyManager.currentStatus()
+                if !status.httpEnabled || status.httpPort != settings.mixedPort {
+                    errorBanner = "系统代理已调用，但 scutil 显示当前为 \(status.httpEnabled ? "端口 \(status.httpPort ?? -1)" : "未启用")，请检查权限或冲突程序"
+                } else {
+                    errorBanner = nil
+                }
+                settings.systemProxyEnabled = true
                 persistState(proxyOwnedByUs: true)
                 showToast("系统代理已开启 (127.0.0.1:\(settings.mixedPort))")
             } catch {
@@ -430,11 +496,55 @@ public final class AppState {
                 errorBanner = error.localizedDescription
             }
         } else {
+            settings.systemProxyEnabled = false
             await systemProxyManager.disable()
             persistState(proxyOwnedByUs: false)
             showToast("系统代理已关闭")
         }
         onStatusBarNeedsUpdate?()
+    }
+
+    public func testProxyConnectivity() async {
+        isTestingConnectivity = true
+        defer { isTestingConnectivity = false }
+
+        let port = settings.mixedPort
+        guard await processManager.isListening(on: port) else {
+            errorBanner = "SwiftClash 未在端口 \(port) 监听，无法测试连通性"
+            return
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 8
+        config.connectionProxyDictionary = [
+            "HTTPEnable": 1,
+            "HTTPProxy": "127.0.0.1",
+            "HTTPPort": port,
+            "HTTPSEnable": 1,
+            "HTTPSProxy": "127.0.0.1",
+            "HTTPSPort": port
+        ]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        let start = Date()
+        do {
+            guard let url = URL(string: "https://www.gstatic.com/generate_204") else { return }
+            let (_, response) = try await session.data(from: url)
+            let ms = Int(Date().timeIntervalSince(start) * 1000)
+            if let http = response as? HTTPURLResponse, (200..<400).contains(http.statusCode) {
+                errorBanner = nil
+                showToast("代理连通正常 (127.0.0.1:\(port) · \(ms)ms)")
+                appendLocalLog(level: "info", message: "代理连通测试成功: 127.0.0.1:\(port) HTTP \(http.statusCode) (\(ms)ms)")
+            } else {
+                let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+                errorBanner = "代理返回异常状态码: HTTP \(code)"
+            }
+        } catch {
+            errorBanner = "代理连通测试失败 (127.0.0.1:\(port)): \(error.localizedDescription)"
+            appendLocalLog(level: "error", message: "代理连通测试失败: \(error.localizedDescription)")
+        }
     }
 
     public func toggleTun() async {

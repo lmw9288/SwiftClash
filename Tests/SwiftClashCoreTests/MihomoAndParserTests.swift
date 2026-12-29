@@ -154,4 +154,29 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertNotEqual(resolved, occupiedPort)
         XCTAssertTrue(MihomoProcessManager.isLocalPortAvailable(resolved))
     }
+
+    func testParseScutilProxyOutput() {
+        let active = """
+        <dictionary> {
+          HTTPEnable : 1
+          HTTPPort : 7897
+          HTTPProxy : 127.0.0.1
+          HTTPSEnable : 1
+          HTTPSPort : 7897
+          HTTPSProxy : 127.0.0.1
+        }
+        """
+        let parsed = SystemProxyManager.parseScutilProxyOutput(active)
+        XCTAssertTrue(parsed.httpEnabled)
+        XCTAssertEqual(parsed.httpPort, 7897)
+        XCTAssertTrue(parsed.httpsEnabled)
+        XCTAssertEqual(parsed.httpsPort, 7897)
+
+        let empty = "<dictionary> {\n}\n"
+        let disabled = SystemProxyManager.parseScutilProxyOutput(empty)
+        XCTAssertFalse(disabled.httpEnabled)
+        XCTAssertNil(disabled.httpPort)
+        XCTAssertFalse(disabled.httpsEnabled)
+        XCTAssertNil(disabled.httpsPort)
+    }
 }
