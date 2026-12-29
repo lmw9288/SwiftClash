@@ -1,0 +1,632 @@
+import Foundation
+
+// MARK: - Outbound Mode & Runtime Enums
+
+public enum ProxyMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case rule
+    case global
+    case direct
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .rule: return "规则"
+        case .global: return "全局"
+        case .direct: return "直连"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .rule: return "point.topleft.down.curvedto.point.bottomright.up"
+        case .global: return "globe"
+        case .direct: return "arrow.right.circle"
+        }
+    }
+}
+
+public enum TunStack: String, Codable, CaseIterable, Identifiable, Sendable {
+    case gvisor
+    case system
+    case mixed
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .gvisor: return "gVisor (推荐)"
+        case .system: return "System"
+        case .mixed: return "Mixed"
+        }
+    }
+}
+
+public enum DnsMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case fakeIP = "fake-ip"
+    case redirHost = "redir-host"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .fakeIP: return "Fake-IP (推荐)"
+        case .redirHost: return "Redir-Host"
+        }
+    }
+}
+
+public enum LogLevel: String, Codable, CaseIterable, Identifiable, Sendable {
+    case debug
+    case info
+    case warning
+    case error
+    case silent
+
+    public var id: String { rawValue }
+
+    public var rank: Int {
+        switch self {
+        case .debug: return 0
+        case .info: return 1
+        case .warning: return 2
+        case .error: return 3
+        case .silent: return 4
+        }
+    }
+}
+
+// MARK: - Subscription & Profile
+
+public struct SubscriptionInfo: Codable, Equatable, Sendable {
+    public var upload: Int64
+    public var download: Int64
+    public var total: Int64
+    public var expire: Int64?
+
+    public init(upload: Int64 = 0, download: Int64 = 0, total: Int64 = 0, expire: Int64? = nil) {
+        self.upload = upload
+        self.download = download
+        self.total = total
+        self.expire = expire
+    }
+
+    public var used: Int64 {
+        max(0, upload) + max(0, download)
+    }
+
+    public var remaining: Int64 {
+        max(0, total - used)
+    }
+
+    public var usageRatio: Double {
+        guard total > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(used) / Double(total)))
+    }
+
+    public var expireDate: Date? {
+        guard let expire, expire > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(expire))
+    }
+
+    /// Parses Clash `Subscription-Userinfo` header, e.g.
+    /// `upload=1234; download=5678; total=99999; expire=1735689600`
+    public static func parse(header: String?) -> SubscriptionInfo? {
+        guard let header, !header.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+
+        var upload: Int64?
+        var download: Int64?
+        var total: Int64?
+        var expire: Int64?
+
+        for pair in header.split(separator: ";") {
+            let parts = pair.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let key = parts[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let rawValue = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let intValue = Int64(rawValue) else { continue }
+
+            switch key {
+            case "upload": upload = intValue
+            case "download": download = intValue
+            case "total": total = intValue
+            case "expire": expire = intValue
+            default: break
+            }
+        }
+
+        guard upload != nil || download != nil || total != nil || expire != nil else {
+            return nil
+        }
+
+        return SubscriptionInfo(
+            upload: upload ?? 0,
+            download: download ?? 0,
+            total: total ?? 0,
+            expire: expire
+        )
+    }
+}
+
+public struct Profile: Codable, Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var url: String?
+    public var updatedAt: Date
+    public var subscriptionInfo: SubscriptionInfo?
+    public var localFileName: String
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        url: String? = nil,
+        updatedAt: Date = Date(),
+        subscriptionInfo: SubscriptionInfo? = nil,
+        localFileName: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.updatedAt = updatedAt
+        self.subscriptionInfo = subscriptionInfo
+        self.localFileName = localFileName ?? "\(id.uuidString).yaml"
+    }
+
+    public var isRemote: Bool {
+        guard let url else { return false }
+        return !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+// MARK: - Custom Rules
+
+public enum CustomRuleType: String, Codable, CaseIterable, Identifiable, Sendable {
+    case domainSuffix = "DOMAIN-SUFFIX"
+    case domain = "DOMAIN"
+    case domainKeyword = "DOMAIN-KEYWORD"
+    case ipCIDR = "IP-CIDR"
+    case processName = "PROCESS-NAME"
+    case geoIP = "GEOIP"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .domainSuffix: return "域名后缀"
+        case .domain: return "完整域名"
+        case .domainKeyword: return "域名关键词"
+        case .ipCIDR: return "IP 段"
+        case .processName: return "进程名"
+        case .geoIP: return "GeoIP"
+        }
+    }
+
+    public var supportsNoResolve: Bool {
+        self == .ipCIDR || self == .geoIP
+    }
+}
+
+public struct CustomRule: Codable, Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var enabled: Bool
+    public var type: CustomRuleType
+    public var payload: String
+    public var target: String
+    public var noResolve: Bool
+
+    public init(
+        id: UUID = UUID(),
+        enabled: Bool = true,
+        type: CustomRuleType,
+        payload: String,
+        target: String,
+        noResolve: Bool = false
+    ) {
+        self.id = id
+        self.enabled = enabled
+        self.type = type
+        self.payload = payload
+        self.target = target
+        self.noResolve = noResolve
+    }
+
+    public var formattedRule: String {
+        let trimmedPayload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if noResolve && type.supportsNoResolve {
+            return "\(type.rawValue),\(trimmedPayload),\(trimmedTarget),no-resolve"
+        }
+        return "\(type.rawValue),\(trimmedPayload),\(trimmedTarget)"
+    }
+}
+
+// MARK: - App Settings & Persisted State
+
+public struct AppSettings: Codable, Equatable, Sendable {
+    public var mixedPort: Int
+    public var allowLan: Bool
+    public var ipv6: Bool
+    public var mode: ProxyMode
+    public var logLevel: LogLevel
+    public var systemProxyEnabled: Bool
+    public var tunEnabled: Bool
+    public var tunStack: TunStack
+    public var dnsMode: DnsMode
+    public var bypassDomains: [String]
+    public var showSpeedInMenuBar: Bool
+    public var autoRefreshOnWake: Bool
+    public var customMihomoPath: String
+    public var delayTestURL: String
+    public var delayTestTimeoutMs: Int
+
+    public static let defaultBypassDomains: [String] = [
+        "127.0.0.1",
+        "localhost",
+        "*.local",
+        "169.254.0.0/16",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "*.apple.com",
+        "*.icloud.com"
+    ]
+
+    public init(
+        mixedPort: Int = 7890,
+        allowLan: Bool = false,
+        ipv6: Bool = false,
+        mode: ProxyMode = .rule,
+        logLevel: LogLevel = .info,
+        systemProxyEnabled: Bool = false,
+        tunEnabled: Bool = false,
+        tunStack: TunStack = .gvisor,
+        dnsMode: DnsMode = .fakeIP,
+        bypassDomains: [String] = AppSettings.defaultBypassDomains,
+        showSpeedInMenuBar: Bool = true,
+        autoRefreshOnWake: Bool = true,
+        customMihomoPath: String = "",
+        delayTestURL: String = "https://www.gstatic.com/generate_204",
+        delayTestTimeoutMs: Int = 5000
+    ) {
+        self.mixedPort = mixedPort
+        self.allowLan = allowLan
+        self.ipv6 = ipv6
+        self.mode = mode
+        self.logLevel = logLevel
+        self.systemProxyEnabled = systemProxyEnabled
+        self.tunEnabled = tunEnabled
+        self.tunStack = tunStack
+        self.dnsMode = dnsMode
+        self.bypassDomains = bypassDomains
+        self.showSpeedInMenuBar = showSpeedInMenuBar
+        self.autoRefreshOnWake = autoRefreshOnWake
+        self.customMihomoPath = customMihomoPath
+        self.delayTestURL = delayTestURL
+        self.delayTestTimeoutMs = delayTestTimeoutMs
+    }
+}
+
+public struct AppPersistedState: Codable, Equatable, Sendable {
+    public var profiles: [Profile]
+    public var activeProfileId: UUID?
+    public var customRules: [CustomRule]
+    public var rawOverrideYAML: String
+    public var settings: AppSettings
+    public var systemProxyWasActiveByUs: Bool
+
+    public init(
+        profiles: [Profile] = [],
+        activeProfileId: UUID? = nil,
+        customRules: [CustomRule] = [],
+        rawOverrideYAML: String = "",
+        settings: AppSettings = AppSettings(),
+        systemProxyWasActiveByUs: Bool = false
+    ) {
+        self.profiles = profiles
+        self.activeProfileId = activeProfileId
+        self.customRules = customRules
+        self.rawOverrideYAML = rawOverrideYAML
+        self.settings = settings
+        self.systemProxyWasActiveByUs = systemProxyWasActiveByUs
+    }
+}
+
+// MARK: - Mihomo API DTOs
+
+public struct MihomoVersion: Codable, Equatable, Sendable {
+    public let meta: Bool?
+    public let version: String
+
+    public init(meta: Bool? = nil, version: String) {
+        self.meta = meta
+        self.version = version
+    }
+}
+
+public struct MihomoProxiesResponse: Codable, Equatable, Sendable {
+    public let proxies: [String: MihomoProxyNode]
+
+    public init(proxies: [String: MihomoProxyNode]) {
+        self.proxies = proxies
+    }
+}
+
+public struct MihomoDelayHistory: Codable, Equatable, Sendable {
+    public let time: String?
+    public let delay: Int
+
+    public init(time: String? = nil, delay: Int) {
+        self.time = time
+        self.delay = delay
+    }
+}
+
+public struct MihomoProxyNode: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { name }
+
+    public let name: String
+    public let type: String
+    public let udp: Bool?
+    public let now: String?
+    public let all: [String]?
+    public let history: [MihomoDelayHistory]?
+    public let alive: Bool?
+
+    public init(
+        name: String,
+        type: String,
+        udp: Bool? = nil,
+        now: String? = nil,
+        all: [String]? = nil,
+        history: [MihomoDelayHistory]? = nil,
+        alive: Bool? = nil
+    ) {
+        self.name = name
+        self.type = type
+        self.udp = udp
+        self.now = now
+        self.all = all
+        self.history = history
+        self.alive = alive
+    }
+
+    public var isGroup: Bool {
+        if let all, !all.isEmpty { return true }
+        let lower = type.lowercased()
+        return ["selector", "urltest", "fallback", "loadbalance", "relay"].contains(lower)
+    }
+
+    public var isSelectable: Bool {
+        type.lowercased() == "selector"
+    }
+
+    public var latestDelay: Int? {
+        guard let last = history?.last?.delay, last > 0 else { return nil }
+        return last
+    }
+}
+
+public struct MihomoDelayResponse: Codable, Equatable, Sendable {
+    public let delay: Int?
+    public let message: String?
+
+    public init(delay: Int? = nil, message: String? = nil) {
+        self.delay = delay
+        self.message = message
+    }
+}
+
+public struct MihomoRulesResponse: Codable, Equatable, Sendable {
+    public let rules: [MihomoRuleItem]
+
+    public init(rules: [MihomoRuleItem]) {
+        self.rules = rules
+    }
+}
+
+public struct MihomoRuleItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { "\(type)|\(payload)|\(proxy)" }
+
+    public let type: String
+    public let payload: String
+    public let proxy: String
+    public let size: Int?
+
+    public init(type: String, payload: String, proxy: String, size: Int? = nil) {
+        self.type = type
+        self.payload = payload
+        self.proxy = proxy
+        self.size = size
+    }
+}
+
+public struct MihomoConnectionsSnapshot: Codable, Equatable, Sendable {
+    public let downloadTotal: Int64?
+    public let uploadTotal: Int64?
+    public let connections: [MihomoConnection]?
+    public let memory: Int64?
+
+    public init(
+        downloadTotal: Int64? = nil,
+        uploadTotal: Int64? = nil,
+        connections: [MihomoConnection]? = nil,
+        memory: Int64? = nil
+    ) {
+        self.downloadTotal = downloadTotal
+        self.uploadTotal = uploadTotal
+        self.connections = connections
+        self.memory = memory
+    }
+}
+
+public struct MihomoConnection: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let metadata: MihomoConnectionMetadata
+    public let upload: Int64
+    public let download: Int64
+    public let start: String
+    public let chains: [String]
+    public let rule: String
+    public let rulePayload: String
+
+    public init(
+        id: String,
+        metadata: MihomoConnectionMetadata,
+        upload: Int64,
+        download: Int64,
+        start: String,
+        chains: [String],
+        rule: String,
+        rulePayload: String
+    ) {
+        self.id = id
+        self.metadata = metadata
+        self.upload = upload
+        self.download = download
+        self.start = start
+        self.chains = chains
+        self.rule = rule
+        self.rulePayload = rulePayload
+    }
+
+    public var displayHost: String {
+        if let host = metadata.host, !host.isEmpty { return host }
+        if let dest = metadata.destinationIP, !dest.isEmpty { return dest }
+        return "-"
+    }
+
+    public var displayProcess: String {
+        if let proc = metadata.process, !proc.isEmpty { return proc }
+        if let path = metadata.processPath, !path.isEmpty {
+            return URL(fileURLWithPath: path).lastPathComponent
+        }
+        return "-"
+    }
+
+    public var chainSummary: String {
+        chains.reversed().joined(separator: " → ")
+    }
+}
+
+public struct MihomoConnectionMetadata: Codable, Equatable, Sendable {
+    public let network: String?
+    public let type: String?
+    public let sourceIP: String?
+    public let destinationIP: String?
+    public let sourcePort: String?
+    public let destinationPort: String?
+    public let host: String?
+    public let dnsMode: String?
+    public let process: String?
+    public let processPath: String?
+
+    public init(
+        network: String? = nil,
+        type: String? = nil,
+        sourceIP: String? = nil,
+        destinationIP: String? = nil,
+        sourcePort: String? = nil,
+        destinationPort: String? = nil,
+        host: String? = nil,
+        dnsMode: String? = nil,
+        process: String? = nil,
+        processPath: String? = nil
+    ) {
+        self.network = network
+        self.type = type
+        self.sourceIP = sourceIP
+        self.destinationIP = destinationIP
+        self.sourcePort = sourcePort
+        self.destinationPort = destinationPort
+        self.host = host
+        self.dnsMode = dnsMode
+        self.process = process
+        self.processPath = processPath
+    }
+}
+
+public struct MihomoTraffic: Codable, Equatable, Sendable {
+    public let up: Int64
+    public let down: Int64
+
+    public init(up: Int64 = 0, down: Int64 = 0) {
+        self.up = up
+        self.down = down
+    }
+}
+
+public struct MihomoLogEntry: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let timestamp: Date
+    public let type: String
+    public let payload: String
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case payload
+    }
+
+    public init(id: UUID = UUID(), timestamp: Date = Date(), type: String, payload: String) {
+        self.id = id
+        self.timestamp = timestamp
+        self.type = type
+        self.payload = payload
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = UUID()
+        self.timestamp = Date()
+        self.type = (try? container.decode(String.self, forKey: .type)) ?? "info"
+        self.payload = (try? container.decode(String.self, forKey: .payload)) ?? ""
+    }
+
+    public var level: LogLevel {
+        LogLevel(rawValue: type.lowercased()) ?? .info
+    }
+}
+
+// MARK: - Formatting Helpers
+
+public enum ByteFormatter {
+    public static func formatRate(_ bytesPerSecond: Int64) -> String {
+        let value = Double(max(0, bytesPerSecond))
+        if value < 1024 {
+            return "\(Int(value)) B/s"
+        } else if value < 1024 * 1024 {
+            return String(format: "%.1f KB/s", value / 1024)
+        } else if value < 1024 * 1024 * 1024 {
+            return String(format: "%.1f MB/s", value / (1024 * 1024))
+        } else {
+            return String(format: "%.2f GB/s", value / (1024 * 1024 * 1024))
+        }
+    }
+
+    public static func formatCompactRate(_ bytesPerSecond: Int64) -> String {
+        let value = Double(max(0, bytesPerSecond))
+        if value < 1024 {
+            return "\(Int(value))B"
+        } else if value < 1024 * 1024 {
+            return String(format: "%.0fK", value / 1024)
+        } else if value < 1024 * 1024 * 1024 {
+            return String(format: "%.1fM", value / (1024 * 1024))
+        } else {
+            return String(format: "%.1fG", value / (1024 * 1024 * 1024))
+        }
+    }
+
+    public static func formatBytes(_ bytes: Int64) -> String {
+        let value = Double(max(0, bytes))
+        if value < 1024 {
+            return "\(Int(value)) B"
+        } else if value < 1024 * 1024 {
+            return String(format: "%.1f KB", value / 1024)
+        } else if value < 1024 * 1024 * 1024 {
+            return String(format: "%.2f MB", value / (1024 * 1024))
+        } else {
+            return String(format: "%.2f GB", value / (1024 * 1024 * 1024))
+        }
+    }
+}
