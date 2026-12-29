@@ -127,6 +127,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         editMenu.addItem(NSMenuItem(title: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
         editMenu.addItem(NSMenuItem(title: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
         editMenu.addItem(NSMenuItem(title: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editMenu.addItem(.separator())
+        let findItem = NSMenuItem(title: "查找...", action: #selector(focusSearchFromMenu), keyEquivalent: "f")
+        findItem.target = self
+        editMenu.addItem(findItem)
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
@@ -176,6 +180,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func openSettingsFromMenu() {
         openMainWindow(tab: .settings)
+    }
+
+    @objc private func focusSearchFromMenu() {
+        if mainWindow?.isVisible != true {
+            openMainWindow(tab: nil)
+        }
+        appState.focusActiveSearch()
     }
 
     // MARK: - Status Bar & Popover

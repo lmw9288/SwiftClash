@@ -194,6 +194,7 @@ struct MainWindowView: View {
                 } label: {
                     Label("工具", systemImage: "ellipsis.circle")
                 }
+                .menuIndicator(.hidden)
                 .help("连通测试、出口 IP、终端代理与重启")
             }
         }

@@ -241,6 +241,11 @@ private struct AddProfileSheet: View {
                 TextField("名称（可留空自动识别）", text: $name)
                 HStack(spacing: 8) {
                     TextField("订阅链接 (https://...)", text: $url)
+                        .onSubmit {
+                            guard !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                            onAdd(name, url)
+                            dismiss()
+                        }
                     Button("粘贴") {
                         if let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !text.isEmpty {

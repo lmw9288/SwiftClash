@@ -96,6 +96,10 @@ struct SettingsView: View {
                     TextField("7890", text: $portText)
                         .frame(width: 90)
                         .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            guard !state.isBusyCore, !state.isBusyProxy, let port = Int(portText) else { return }
+                            Task { await state.updateMixedPort(port) }
+                        }
                     Button {
                         if let port = Int(portText) {
                             Task { await state.updateMixedPort(port) }

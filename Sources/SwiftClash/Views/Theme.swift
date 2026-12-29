@@ -59,14 +59,15 @@ struct SCSearchField: View {
     let placeholder: String
     @Binding var text: String
     var maxWidth: CGFloat? = 260
+    var focus: FocusState<Bool>.Binding? = nil
+    var onSubmit: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            TextField(placeholder, text: $text)
-                .textFieldStyle(.plain)
+            inputField
             if !text.isEmpty {
                 Button {
                     text = ""
@@ -83,6 +84,20 @@ struct SCSearchField: View {
         .background(RoundedRectangle(cornerRadius: SCTheme.controlRadius).fill(SCTheme.subtleSurface))
         .overlay(RoundedRectangle(cornerRadius: SCTheme.controlRadius).strokeBorder(SCTheme.hairline, lineWidth: 0.75))
         .frame(maxWidth: maxWidth)
+    }
+
+    @ViewBuilder
+    private var inputField: some View {
+        let base = TextField(placeholder, text: $text)
+            .textFieldStyle(.plain)
+            .onSubmit {
+                onSubmit?()
+            }
+        if let focus {
+            base.focused(focus)
+        } else {
+            base
+        }
     }
 }
 
