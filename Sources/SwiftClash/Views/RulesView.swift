@@ -7,7 +7,13 @@ struct RulesView: View {
     @State private var customSearchText = ""
     @State private var showAddSheet = false
     @State private var editingRule: CustomRule?
+    @State private var showAddGroupSheet = false
+    @State private var editingGroup: CustomProxyGroup?
     @State private var showOverrideEditor = false
+    @State private var testQuery = ""
+    @State private var testProcess = ""
+    @State private var liveProbeResult: (host: String, rule: String, chain: [String])?
+    @State private var liveProbeFailed = false
 
     private var filteredCustomRules: [(index: Int, rule: CustomRule)] {
         let query = customSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -33,6 +39,8 @@ struct RulesView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                ruleTesterSection
+                customProxyGroupsSection
                 customRulesSection
                 overrideSection
                 activeRulesSection
@@ -57,14 +65,229 @@ struct RulesView: View {
                 }
             )
         }
+        .sheet(isPresented: $showAddGroupSheet) {
+            CustomProxyGroupEditorSheet(
+                existing: nil,
+                availableMembers: availableGroupMembers,
+                onSave: { group in
+                    Task { await state.addCustomProxyGroup(group) }
+                }
+            )
+        }
+        .sheet(item: $editingGroup) { group in
+            CustomProxyGroupEditorSheet(
+                existing: group,
+                availableMembers: availableGroupMembers,
+                onSave: { updated in
+                    Task { await state.updateCustomProxyGroup(updated) }
+                }
+            )
+        }
+    }
+
+    private var availableGroupMembers: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for builtin in ["DIRECT", "REJECT"] {
+            if seen.insert(builtin).inserted { result.append(builtin) }
+        }
+        for groupName in state.orderedGroupNames where groupName != "GLOBAL" {
+            if seen.insert(groupName).inserted { result.append(groupName) }
+        }
+        for (name, node) in state.proxyNodes.sorted(by: { $0.key < $1.key }) where !node.isGroup {
+            if seen.insert(name).inserted { result.append(name) }
+        }
+        return result
     }
 
     private var availableTargets: [String] {
-        var targets = state.orderedGroupNames
+        var targets = state.orderedGroupNames.filter { $0 != "GLOBAL" }
+        for g in state.customProxyGroups where g.enabled && !targets.contains(g.name) {
+            targets.append(g.name)
+        }
         for builtin in ["DIRECT", "REJECT"] where !targets.contains(builtin) {
             targets.append(builtin)
         }
         return targets
+    }
+
+    // MARK: - Rule Tester
+
+    private var ruleTesterSection: some View {
+        let localMatch = RuleTester.evaluate(
+            query: testQuery,
+            processName: testProcess,
+            rules: state.activeRules,
+            nodes: state.proxyNodes
+        )
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("路由规则测试器")
+                        .font(.title3.weight(.semibold))
+                    Text("输入域名/网址（可选填进程名），即时预览命中规则；点「实测内核」可精确验证 RuleSet 与 GEOIP。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
+                SCSearchField(placeholder: "例如 https://antigravity.google 或 mempool.com", text: $testQuery, maxWidth: nil)
+                SCSearchField(placeholder: "进程名（可选）", text: $testProcess, maxWidth: 180)
+                Button {
+                    let query = testQuery
+                    let normalized = RuleTester.normalizeHost(query)
+                    liveProbeFailed = false
+                    liveProbeResult = nil
+                    Task {
+                        if let res = await state.probeRouteLive(urlOrHost: query) {
+                            liveProbeResult = (normalized, res.rule, res.chain)
+                        } else {
+                            liveProbeFailed = true
+                        }
+                    }
+                } label: {
+                    if state.isProbingRoute {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("实测内核", systemImage: "bolt.horizontal")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(state.isProbingRoute || RuleTester.normalizeHost(testQuery).isEmpty)
+            }
+
+            if let live = liveProbeResult, live.host == RuleTester.normalizeHost(testQuery) {
+                HStack(spacing: 8) {
+                    SCBadgePill(text: "内核实测", color: .green, filled: true)
+                    Text(live.rule)
+                        .font(.system(.caption, design: .monospaced).weight(.medium))
+                    Image(systemName: "arrow.right")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(live.chain.joined(separator: " → "))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(live.chain.contains("DIRECT") ? Color.green : Color.accentColor)
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.green.opacity(0.09)))
+            } else if let localMatch {
+                HStack(spacing: 8) {
+                    SCBadgePill(
+                        text: localMatch.hasUncertainRuleSet ? "本地预估" : "本地命中",
+                        color: localMatch.hasUncertainRuleSet ? .orange : .accentColor
+                    )
+                    Text(localMatch.rule.payload.isEmpty ? localMatch.rule.type : "\(localMatch.rule.type)(\(localMatch.rule.payload))")
+                        .font(.system(.caption, design: .monospaced))
+                    Image(systemName: "arrow.right")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(localMatch.exitChain.joined(separator: " → "))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(localMatch.exitChain.contains("DIRECT") ? Color.green : Color.primary)
+                    Spacer()
+                    if localMatch.hasUncertainRuleSet {
+                        Text("前面含 RuleSet/GEOIP，建议点「实测内核」")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 8).fill(SCTheme.subtleSurface))
+            } else if liveProbeFailed && !testQuery.isEmpty {
+                Text("内核实测未抓到匹配日志，请确认网址可访问或查看「日志」页。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: SCTheme.cardRadius).fill(SCTheme.cardSurface))
+        .overlay(RoundedRectangle(cornerRadius: SCTheme.cardRadius).strokeBorder(SCTheme.hairline, lineWidth: 0.75))
+    }
+
+    // MARK: - Visual Custom Proxy Groups
+
+    private var customProxyGroupsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("自定义策略组（免写 YAML）")
+                        .font(.title3.weight(.semibold))
+                    Text("可视化创建 select / url-test / fallback 策略组，更新订阅不会丢失。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    showAddGroupSheet = true
+                } label: {
+                    Label("新建策略组", systemImage: "plus")
+                }
+                .controlSize(.small)
+            }
+
+            if state.customProxyGroups.isEmpty {
+                Text("暂无自定义策略组。点击「新建策略组」即可勾选节点组建专属分组。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(SCTheme.subtleSurface))
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(state.customProxyGroups) { group in
+                        HStack(spacing: 8) {
+                            Toggle("", isOn: Binding(
+                                get: { group.enabled },
+                                set: { _ in Task { await state.toggleCustomProxyGroup(id: group.id) } }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.checkbox)
+
+                            SCBadgePill(text: group.type.rawValue, color: .accentColor)
+
+                            Text(group.name)
+                                .font(.callout.weight(.medium))
+
+                            Text("\(group.proxies.count) 成员")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+
+                            Spacer()
+
+                            Button {
+                                editingGroup = group
+                            } label: {
+                                Image(systemName: "pencil")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("编辑策略组")
+
+                            Button(role: .destructive) {
+                                Task { await state.deleteCustomProxyGroup(id: group.id) }
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("删除策略组")
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(SCTheme.subtleSurface))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(SCTheme.hairline, lineWidth: 0.6))
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: SCTheme.cardRadius).fill(SCTheme.cardSurface))
+        .overlay(RoundedRectangle(cornerRadius: SCTheme.cardRadius).strokeBorder(SCTheme.hairline, lineWidth: 0.75))
     }
 
     // MARK: - Custom Prepend Rules
@@ -284,6 +507,145 @@ struct RulesView: View {
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
                 }
+            }
+        }
+    }
+}
+
+private struct CustomProxyGroupEditorSheet: View {
+    let existing: CustomProxyGroup?
+    let availableMembers: [String]
+    let onSave: (CustomProxyGroup) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var type: CustomProxyGroupType = .select
+    @State private var selectedMembers: [String] = []
+    @State private var interval = 300
+    @State private var searchText = ""
+    @State private var selectedRegion: ProxyRegion? = nil
+
+    private var filteredCandidates: [String] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return availableMembers.filter { member in
+            if let region = selectedRegion, member != "DIRECT", member != "REJECT" {
+                if ProxyRegionClassifier.classify(member) != region { return false }
+            }
+            if query.isEmpty { return true }
+            return member.lowercased().contains(query)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(existing == nil ? "新建自定义策略组" : "编辑自定义策略组")
+                .font(.headline)
+
+            HStack(spacing: 12) {
+                TextField("策略组名称（例如 AI 专线）", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                Picker("类型", selection: $type) {
+                    ForEach(CustomProxyGroupType.allCases) { item in
+                        Text(item.displayName).tag(item)
+                    }
+                }
+                .frame(width: 220)
+            }
+
+            if type == .urlTest || type == .fallback {
+                HStack(spacing: 8) {
+                    Text("自动测速间隔（秒）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Stepper("\(interval)s", value: $interval, in: 60...1800, step: 60)
+                    Spacer()
+                }
+            }
+
+            HStack(spacing: 8) {
+                SCSearchField(placeholder: "筛选节点...", text: $searchText, maxWidth: 220)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        Button("全部") { selectedRegion = nil }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .tint(selectedRegion == nil ? .accentColor : .secondary)
+                        ForEach([ProxyRegion.unitedStates, .singapore, .japan, .hongKong, .taiwan, .korea, .europe], id: \.id) { region in
+                            Button("\(region.flag) \(region.displayName)") {
+                                selectedRegion = (selectedRegion == region) ? nil : region
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .tint(selectedRegion == region ? .accentColor : .secondary)
+                        }
+                    }
+                }
+            }
+
+            HStack {
+                Text("已选 \(selectedMembers.count) 个成员（按勾选顺序生效）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !selectedMembers.isEmpty {
+                    Button("清空选择") { selectedMembers.removeAll() }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                }
+            }
+
+            List(filteredCandidates, id: \.self) { member in
+                let isPicked = selectedMembers.contains(member)
+                Button {
+                    if let idx = selectedMembers.firstIndex(of: member) {
+                        selectedMembers.remove(at: idx)
+                    } else {
+                        selectedMembers.append(member)
+                    }
+                } label: {
+                    HStack {
+                        Image(systemName: isPicked ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(isPicked ? Color.accentColor : Color.secondary)
+                        Text(member)
+                        Spacer()
+                        if let order = selectedMembers.firstIndex(of: member) {
+                            SCBadgePill(text: "#\(order + 1)", color: .accentColor)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .listStyle(.bordered)
+            .frame(height: 240)
+
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                Button("保存并应用") {
+                    let group = CustomProxyGroup(
+                        id: existing?.id ?? UUID(),
+                        enabled: existing?.enabled ?? true,
+                        name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                        type: type,
+                        proxies: selectedMembers,
+                        interval: interval
+                    )
+                    onSave(group)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedMembers.isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(width: 600)
+        .onAppear {
+            if let existing {
+                name = existing.name
+                type = existing.type
+                selectedMembers = existing.proxies
+                interval = existing.interval
             }
         }
     }

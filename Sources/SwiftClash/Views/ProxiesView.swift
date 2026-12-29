@@ -158,6 +158,10 @@ struct ProxiesView: View {
                 if availableRegionCounts.count >= 2 || sortByDelay || hideTimedOut {
                     regionFilterBar
                 }
+
+                if !favoriteProxyNames.isEmpty {
+                    favoritesBar
+                }
             }
             .padding(14)
 
@@ -185,6 +189,57 @@ struct ProxiesView: View {
         }
         .onChange(of: state.orderedGroupNames) { _, _ in
             initializeExpansionIfNeeded()
+        }
+    }
+
+    private var primarySelectableGroup: String? {
+        visibleBaseGroupNames.first { $0 != "GLOBAL" && (state.proxyNodes[$0]?.isSelectable ?? false) }
+    }
+
+    private var favoriteProxyNames: [String] {
+        state.settings.favoriteProxies.filter { state.proxyNodes[$0] != nil }
+    }
+
+    private var favoritesBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                HStack(spacing: 3) {
+                    Image(systemName: "star.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.yellow)
+                    Text("收藏")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(favoriteProxyNames, id: \.self) { name in
+                    let node = state.proxyNodes[name]
+                    let isSelected = primarySelectableGroup.flatMap { state.proxyNodes[$0]?.now } == name
+                    let region = ProxyRegionClassifier.classify(name)
+                    Button {
+                        if let group = primarySelectableGroup {
+                            Task { await state.selectProxy(group: group, node: name) }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(region.flag) \(name)")
+                                .font(.caption.weight(isSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                            if let delay = node?.latestDelay, delay > 0 {
+                                Text("\(delay)ms")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : .secondary)
+                            }
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(isSelected ? Color.accentColor : SCTheme.cardSurface))
+                        .overlay(Capsule().strokeBorder(isSelected ? Color.clear : SCTheme.hairline, lineWidth: 0.7))
+                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(primarySelectableGroup.map { "点击在「\($0)」中快速切换到此节点" } ?? name)
+                }
+            }
         }
     }
 
@@ -384,6 +439,16 @@ struct ProxiesView: View {
                 }
                 .buttonStyle(.plain)
 
+                if group.isSelectable {
+                    Button {
+                        Task { await state.selectFastestProxy(in: group.name) }
+                    } label: {
+                        Image(systemName: "gauge.with.dots.needle.67percent")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("一键选择延迟最低的可用节点")
+                }
+
                 if let now = group.now {
                     Button {
                         expandedGroups.insert(group.name)
@@ -445,6 +510,7 @@ struct ProxiesView: View {
                                 isSelected: group.now == memberName,
                                 isHighlighted: highlightedNodeKey == cardKey,
                                 isTesting: state.isTestingNodes.contains(memberName),
+                                isFavorite: state.isFavoriteProxy(memberName),
                                 selectable: group.isSelectable,
                                 onSelect: {
                                     Task { await state.selectProxy(group: group.name, node: memberName) }
@@ -454,6 +520,9 @@ struct ProxiesView: View {
                                 },
                                 onTestDelay: {
                                     Task { await state.testSingleProxyDelay(name: memberName) }
+                                },
+                                onToggleFavorite: {
+                                    state.toggleFavoriteProxy(memberName)
                                 }
                             )
                             .id(cardKey)
@@ -464,9 +533,14 @@ struct ProxiesView: View {
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.secondary.opacity(0.05))
+            RoundedRectangle(cornerRadius: SCTheme.cardRadius)
+                .fill(SCTheme.cardSurface)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: SCTheme.cardRadius)
+                .strokeBorder(SCTheme.hairline, lineWidth: 0.75)
+        )
+        .shadow(color: Color.black.opacity(0.04), radius: 3, y: 1)
     }
 
     private func filteredMembers(for group: MihomoProxyNode) -> [String] {
@@ -520,15 +594,22 @@ private struct ProxyNodeCard: View {
     let isSelected: Bool
     let isHighlighted: Bool
     let isTesting: Bool
+    let isFavorite: Bool
     let selectable: Bool
     let onSelect: () -> Void
     let onSelectAndClose: () -> Void
     let onTestDelay: () -> Void
+    let onToggleFavorite: () -> Void
 
     @State private var isHovered = false
 
     private var canTestDelay: Bool {
         name != "DIRECT" && name != "REJECT"
+    }
+
+    private var regionFlagPrefix: String {
+        let region = ProxyRegionClassifier.classify(name)
+        return region == .other ? "" : "\(region.flag) "
     }
 
     var body: some View {
@@ -538,7 +619,7 @@ private struct ProxyNodeCard: View {
             } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 5) {
-                        Text(name)
+                        Text("\(regionFlagPrefix)\(name)")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
@@ -566,6 +647,16 @@ private struct ProxyNodeCard: View {
             }
             .buttonStyle(.plain)
 
+            if canTestDelay && (isFavorite || isHovered) {
+                Button(action: onToggleFavorite) {
+                    Image(systemName: isFavorite ? "star.fill" : "star")
+                        .font(.caption2)
+                        .foregroundStyle(isFavorite ? Color.yellow : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(isFavorite ? "取消收藏" : "收藏此节点")
+            }
+
             if isTesting {
                 ProgressView()
                     .controlSize(.mini)
@@ -592,12 +683,12 @@ private struct ProxyNodeCard: View {
         }
         .padding(10)
         .background(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: SCTheme.innerRadius)
                 .fill(backgroundColor)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(borderColor, lineWidth: isHighlighted ? 2.0 : 1.2)
+            RoundedRectangle(cornerRadius: SCTheme.innerRadius)
+                .strokeBorder(borderColor, lineWidth: isHighlighted ? 2.0 : 0.9)
         )
         .onHover { hovering in
             isHovered = hovering
@@ -608,6 +699,7 @@ private struct ProxyNodeCard: View {
                 Button("切换并断开该组旧连接", action: onSelectAndClose)
             }
             if canTestDelay {
+                Button(isFavorite ? "取消收藏" : "收藏节点", action: onToggleFavorite)
                 Button("单独测速", action: onTestDelay)
             }
             Divider()
@@ -625,7 +717,7 @@ private struct ProxyNodeCard: View {
         if isSelected {
             return Color.accentColor.opacity(isHovered ? 0.19 : 0.14)
         }
-        return Color.secondary.opacity(isHovered ? 0.13 : 0.08)
+        return isHovered ? SCTheme.elevatedSurface : SCTheme.subtleSurface
     }
 
     private var borderColor: Color {
@@ -635,6 +727,6 @@ private struct ProxyNodeCard: View {
         if isSelected {
             return Color.accentColor.opacity(0.55)
         }
-        return isHovered ? Color.secondary.opacity(0.28) : Color.clear
+        return isHovered ? Color.secondary.opacity(0.28) : SCTheme.hairline
     }
 }
