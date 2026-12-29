@@ -49,6 +49,11 @@ else
     echo "WARNING: No mihomo binary found to embed." >&2
 fi
 
+if [[ -f "$ROOT_DIR/Assets/AppIcon.icns" ]]; then
+    echo "==> Embedding AppIcon.icns..."
+    cp "$ROOT_DIR/Assets/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
+
 for db in Country.mmdb geoip.dat geosite.dat ASN.mmdb; do
     for src_dir in "$ROOT_DIR/vendor" "/Applications/Clash Verge.app/Contents/Resources/resources"; do
         if [[ -f "$src_dir/$db" ]]; then
@@ -78,6 +83,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
     <string>SwiftClash</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleShortVersionString</key>
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
