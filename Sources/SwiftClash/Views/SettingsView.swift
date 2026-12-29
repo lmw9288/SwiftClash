@@ -1,0 +1,254 @@
+import AppKit
+import SwiftClashCore
+import SwiftUI
+
+struct SettingsView: View {
+    @Bindable var state: AppState
+    @State private var bypassText = ""
+    @State private var portText = ""
+
+    var body: some View {
+        Form {
+            coreSection
+            networkSection
+            tunSection
+            generalSection
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            bypassText = state.settings.bypassDomains.joined(separator: "\n")
+            portText = String(state.settings.mixedPort)
+        }
+    }
+
+    // MARK: - Core Binary
+
+    private var coreSection: some View {
+        Section("Mihomo 内核") {
+            LabeledContent("状态") {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(state.coreStatus.isRunning ? Color.green : Color.red)
+                        .frame(width: 8, height: 8)
+                    Text(state.coreStatus.displayText)
+                    if !state.coreVersion.isEmpty {
+                        Text("(\(state.coreVersion))")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            LabeledContent("内核路径") {
+                Text(state.binaryPath ?? "未找到")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(state.binaryPath == nil ? .red : .secondary)
+                    .textSelection(.enabled)
+            }
+
+            HStack {
+                Button {
+                    Task { await state.installMihomoFromGitHub() }
+                } label: {
+                    if state.isDownloadingCore {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("从 GitHub 下载最新版", systemImage: "arrow.down.circle")
+                    }
+                }
+                .disabled(state.isDownloadingCore)
+
+                Button("选择本地二进制...") {
+                    pickBinaryFile()
+                }
+
+                Spacer()
+
+                if state.coreStatus.isRunning {
+                    Button("重启内核") {
+                        Task { await state.restartCore() }
+                    }
+                    Button("停止") {
+                        Task { await state.stopCore() }
+                    }
+                } else {
+                    Button("启动内核") {
+                        Task { await state.startCore() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(state.binaryPath == nil)
+                }
+            }
+        }
+    }
+
+    // MARK: - Network & Proxy
+
+    private var networkSection: some View {
+        Section("代理端口与网络") {
+            LabeledContent("混合端口 (HTTP/SOCKS5)") {
+                HStack {
+                    TextField("7890", text: $portText)
+                        .frame(width: 90)
+                        .textFieldStyle(.roundedBorder)
+                    Button("应用") {
+                        if let port = Int(portText), (1024...65535).contains(port) {
+                            state.settings.mixedPort = port
+                            Task { await state.applyConfigAndReload() }
+                        }
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            Toggle("允许局域网连接 (allow-lan)", isOn: Binding(
+                get: { state.settings.allowLan },
+                set: { newVal in
+                    state.settings.allowLan = newVal
+                    Task { await state.applyConfigAndReload() }
+                }
+            ))
+
+            Toggle("启用 IPv6", isOn: Binding(
+                get: { state.settings.ipv6 },
+                set: { newVal in
+                    state.settings.ipv6 = newVal
+                    Task { await state.applyConfigAndReload() }
+                }
+            ))
+
+            Picker("内核日志级别", selection: Binding(
+                get: { state.settings.logLevel },
+                set: { newVal in
+                    state.settings.logLevel = newVal
+                    Task { await state.applyConfigAndReload() }
+                }
+            )) {
+                ForEach(LogLevel.allCases) { level in
+                    Text(level.rawValue).tag(level)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("系统代理绕过域名（每行一个）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextEditor(text: $bypassText)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(height: 90)
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.25)))
+                HStack {
+                    Spacer()
+                    Button("恢复默认") {
+                        bypassText = AppSettings.defaultBypassDomains.joined(separator: "\n")
+                    }
+                    .controlSize(.small)
+                    Button("保存绕过列表") {
+                        state.settings.bypassDomains = bypassText
+                            .split(separator: "\n")
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .filter { !$0.isEmpty }
+                        Task { await state.applyConfigAndReload() }
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    // MARK: - TUN Helper
+
+    private var tunSection: some View {
+        Section("TUN 模式 (Privileged Helper)") {
+            LabeledContent("Helper 状态") {
+                Text(state.tunHelperStatus.displayName)
+                    .foregroundStyle(state.tunHelperStatus == .installedRunning ? .green : .secondary)
+            }
+
+            Picker("TUN 协议栈", selection: Binding(
+                get: { state.settings.tunStack },
+                set: { newVal in
+                    state.settings.tunStack = newVal
+                    state.persistState()
+                }
+            )) {
+                ForEach(TunStack.allCases) { stack in
+                    Text(stack.displayName).tag(stack)
+                }
+            }
+
+            Picker("DNS 模式", selection: Binding(
+                get: { state.settings.dnsMode },
+                set: { newVal in
+                    state.settings.dnsMode = newVal
+                    state.persistState()
+                }
+            )) {
+                ForEach(DnsMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+
+            HStack {
+                Button(state.settings.tunEnabled ? "关闭 TUN" : "启用 / 安装 TUN Helper") {
+                    Task { await state.toggleTun() }
+                }
+                if state.tunHelperStatus != .notInstalled {
+                    Button("卸载 Helper", role: .destructive) {
+                        Task { await state.uninstallTunHelper() }
+                    }
+                }
+            }
+            Text("无需 $99 Apple 开发者账号：首次启用 TUN 时通过系统密码/Touch ID 安装轻量 LaunchDaemon。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: - General
+
+    private var generalSection: some View {
+        Section("通用") {
+            Toggle("开机自动启动", isOn: Binding(
+                get: { state.launchAtLogin },
+                set: { state.toggleLaunchAtLogin($0) }
+            ))
+
+            Toggle("在菜单栏显示实时网速", isOn: Binding(
+                get: { state.settings.showSpeedInMenuBar },
+                set: { newVal in
+                    state.settings.showSpeedInMenuBar = newVal
+                    state.persistState()
+                    state.onStatusBarNeedsUpdate?()
+                }
+            ))
+
+            Toggle("休眠唤醒后自动刷新代理状态", isOn: Binding(
+                get: { state.settings.autoRefreshOnWake },
+                set: { newVal in
+                    state.settings.autoRefreshOnWake = newVal
+                    state.persistState()
+                }
+            ))
+
+            HStack {
+                Button("在 Finder 中打开数据目录") {
+                    state.revealDataDirectoryInFinder()
+                }
+                Button("复制终端代理命令") {
+                    state.copyTerminalProxyCommand()
+                }
+            }
+        }
+    }
+
+    private func pickBinaryFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.title = "选择 mihomo 可执行文件"
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await state.setCustomMihomoPath(url.path) }
+        }
+    }
+}
