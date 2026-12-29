@@ -20,6 +20,15 @@ struct ProxiesView: View {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedRegion != nil
     }
 
+    private var visibleBaseGroupNames: [String] {
+        state.orderedGroupNames.filter { name in
+            if name == "GLOBAL" && state.settings.mode != .global {
+                return false
+            }
+            return true
+        }
+    }
+
     private var allFilteredExpanded: Bool {
         !filteredGroupNames.isEmpty && filteredGroupNames.allSatisfy { expandedGroups.contains($0) }
     }
@@ -27,7 +36,7 @@ struct ProxiesView: View {
     private var availableRegionCounts: [(region: ProxyRegion, count: Int)] {
         var uniqueNodes = Set<String>()
         var counts: [ProxyRegion: Int] = [:]
-        for groupName in state.orderedGroupNames where groupName != "GLOBAL" {
+        for groupName in visibleBaseGroupNames where groupName != "GLOBAL" {
             for member in state.proxyNodes[groupName]?.all ?? [] {
                 guard let node = state.proxyNodes[member], !node.isGroup else { continue }
                 guard member != "DIRECT", member != "REJECT" else { continue }
@@ -67,22 +76,28 @@ struct ProxiesView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .background(RoundedRectangle(cornerRadius: 7).fill(Color.secondary.opacity(0.10)))
-                    .frame(maxWidth: 250)
-
-                    Toggle("按延迟", isOn: $sortByDelay)
-                        .toggleStyle(.checkbox)
-
-                    Toggle("隐藏超时", isOn: $hideTimedOut)
-                        .toggleStyle(.checkbox)
-
-                    Toggle("切节点断旧连", isOn: Binding(
-                        get: { state.settings.closeConnectionsOnProxySwitch },
-                        set: { state.setCloseConnectionsOnProxySwitch($0) }
-                    ))
-                    .toggleStyle(.checkbox)
-                    .help("切换节点后自动断开该策略组下的旧连接，使新节点立即生效")
+                    .frame(maxWidth: 260)
 
                     Spacer(minLength: 6)
+
+                    Menu {
+                        Toggle("按延迟排序", isOn: $sortByDelay)
+                        Toggle("隐藏超时节点", isOn: $hideTimedOut)
+                        Divider()
+                        Toggle("切节点自动断开旧连接", isOn: Binding(
+                            get: { state.settings.closeConnectionsOnProxySwitch },
+                            set: { state.setCloseConnectionsOnProxySwitch($0) }
+                        ))
+                    } label: {
+                        Label(
+                            (sortByDelay || hideTimedOut) ? "筛选*" : "筛选",
+                            systemImage: (sortByDelay || hideTimedOut)
+                                ? "line.3.horizontal.decrease.circle.fill"
+                                : "line.3.horizontal.decrease.circle"
+                        )
+                    }
+                    .controlSize(.small)
+                    .help("排序、隐藏超时与切换策略")
 
                     if !state.orderedGroupNames.isEmpty {
                         Button {
@@ -106,23 +121,41 @@ struct ProxiesView: View {
                                 }
                             }
                         } label: {
-                            Label(
-                                allFilteredExpanded ? "全部折叠" : "全部展开",
-                                systemImage: allFilteredExpanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
-                            )
+                            Image(systemName: allFilteredExpanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
                         }
                         .controlSize(.small)
+                        .help(allFilteredExpanded ? "全部折叠" : "全部展开")
                     }
 
                     Button {
                         Task { await state.refreshProxiesAndRules() }
                     } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
+                        Image(systemName: "arrow.clockwise")
                     }
                     .controlSize(.small)
+                    .help("刷新节点列表")
                 }
 
-                if availableRegionCounts.count >= 2 {
+                if state.settings.mode == .direct {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.right.circle.fill")
+                            .foregroundStyle(.orange)
+                            .font(.caption)
+                        Text("当前为直连模式，所有流量直连不经过代理节点")
+                            .font(.caption)
+                        Spacer()
+                        Button("切回规则模式") {
+                            Task { await state.switchMode(.rule) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
+                }
+
+                if availableRegionCounts.count >= 2 || sortByDelay || hideTimedOut {
                     regionFilterBar
                 }
             }
@@ -158,16 +191,41 @@ struct ProxiesView: View {
     private var regionFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                regionPill(title: "全部", region: nil, count: nil)
-                ForEach(availableRegionCounts, id: \.region.id) { item in
-                    regionPill(
-                        title: "\(item.region.flag) \(item.region.displayName)",
-                        region: item.region,
-                        count: item.count
-                    )
+                if availableRegionCounts.count >= 2 {
+                    regionPill(title: "全部", region: nil, count: nil)
+                    ForEach(availableRegionCounts, id: \.region.id) { item in
+                        regionPill(
+                            title: "\(item.region.flag) \(item.region.displayName)",
+                            region: item.region,
+                            count: item.count
+                        )
+                    }
+                }
+                if sortByDelay {
+                    activeOptionChip(title: "按延迟") { sortByDelay = false }
+                }
+                if hideTimedOut {
+                    activeOptionChip(title: "隐藏超时") { hideTimedOut = false }
                 }
             }
         }
+    }
+
+    private func activeOptionChip(title: String, onClear: @escaping () -> Void) -> some View {
+        Button(action: onClear) {
+            HStack(spacing: 3) {
+                Text(title)
+                    .font(.caption2.weight(.medium))
+                Image(systemName: "xmark")
+                    .font(.system(size: 8, weight: .bold))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(Color.orange.opacity(0.16)))
+            .foregroundStyle(.orange)
+        }
+        .buttonStyle(.plain)
+        .help("点击取消 \(title)")
     }
 
     private func regionPill(title: String, region: ProxyRegion?, count: Int?) -> some View {
@@ -264,9 +322,10 @@ struct ProxiesView: View {
     }
 
     private var filteredGroupNames: [String] {
+        let base = visibleBaseGroupNames
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty || selectedRegion != nil else { return state.orderedGroupNames }
-        return state.orderedGroupNames.filter { groupName in
+        guard !query.isEmpty || selectedRegion != nil else { return base }
+        return base.filter { groupName in
             guard let group = state.proxyNodes[groupName] else { return false }
             if selectedRegion == nil && groupName.lowercased().contains(query) {
                 return true
@@ -473,21 +532,24 @@ private struct ProxyNodeCard: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Text(name)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if isSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(Color.accentColor)
-                            .font(.caption)
+        HStack(spacing: 6) {
+            Button {
+                if selectable { onSelect() }
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 5) {
+                        Text(name)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if isSelected {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(Color.accentColor)
+                                .font(.caption)
+                        }
+                        Spacer(minLength: 0)
                     }
-                }
 
-                HStack(spacing: 6) {
                     if let nestedLeafName {
                         Text("→ \(nestedLeafName)")
                             .font(.caption2)
@@ -498,33 +560,37 @@ private struct ProxyNodeCard: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
-                    Spacer(minLength: 4)
-
-                    if isTesting {
-                        ProgressView()
-                            .controlSize(.mini)
-                    } else if canTestDelay {
-                        Button(action: onTestDelay) {
-                            if delay != nil || alive == false {
-                                DelayBadge(delay: delay, alive: alive)
-                            } else if isHovered {
-                                Image(systemName: "bolt.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.orange)
-                            } else {
-                                Text("测速")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .help("单独测速此节点")
+            if isTesting {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(minWidth: 36, alignment: .trailing)
+            } else if canTestDelay {
+                Button(action: onTestDelay) {
+                    if delay != nil || alive == false {
+                        DelayBadge(delay: delay, alive: alive)
+                    } else if isHovered {
+                        Image(systemName: "bolt.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("测速")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
                     }
                 }
+                .buttonStyle(.plain)
+                .frame(minWidth: 36, alignment: .trailing)
+                .contentShape(Rectangle())
+                .help("单独测速此节点")
             }
-            .padding(10)
         }
+        .padding(10)
         .background(
             RoundedRectangle(cornerRadius: 10)
                 .fill(backgroundColor)
@@ -533,12 +599,8 @@ private struct ProxyNodeCard: View {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(borderColor, lineWidth: isHighlighted ? 2.0 : 1.2)
         )
-        .contentShape(Rectangle())
         .onHover { hovering in
             isHovered = hovering
-        }
-        .onTapGesture {
-            if selectable { onSelect() }
         }
         .contextMenu {
             if selectable {
