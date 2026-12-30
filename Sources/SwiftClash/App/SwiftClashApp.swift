@@ -312,7 +312,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         if popover.isShown {
             closePopover()
         } else {
-            NSApp.activate(ignoringOtherApps: true)
+            // Avoid activating the whole app when the main window is already visible
+            // so opening the menu bar popover won't yank the main window or switch Spaces.
+            if mainWindow?.isVisible != true {
+                NSApp.activate(ignoringOtherApps: true)
+            }
             popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
             popoverDismissMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in

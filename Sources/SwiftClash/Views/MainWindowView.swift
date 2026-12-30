@@ -130,6 +130,7 @@ struct MainWindowView: View {
                         .background(Capsule().fill(Color.accentColor.opacity(0.92)))
                         .padding(.bottom, 14)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .allowsHitTesting(false)
                 }
             }
         }

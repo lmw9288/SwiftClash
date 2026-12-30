@@ -53,6 +53,7 @@ struct PopoverView: View {
                     .background(Capsule().fill(Color.accentColor.opacity(0.92)))
                     .padding(.bottom, 6)
                     .transition(.opacity)
+                    .allowsHitTesting(false)
             }
 
             Divider()
@@ -857,6 +858,14 @@ struct PopoverView: View {
             .menuIndicator(.hidden)
             .frame(width: 20)
             .help("重启内核或应用")
+
+            Button {
+                openDashboard(.usage)
+            } label: {
+                Image(systemName: "chart.bar.xaxis")
+            }
+            .buttonStyle(.borderless)
+            .help("流量与用量")
 
             Button {
                 openDashboard(.settings)
