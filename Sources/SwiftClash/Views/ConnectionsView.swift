@@ -36,6 +36,7 @@ struct ConnectionsView: View {
     @Bindable var state: AppState
     @FocusState private var isSearchFocused: Bool
     @State private var selectedConnectionId: String?
+    @State private var inspectedConnection: MihomoConnection?
 
     private var routeFilter: ConnectionRouteFilter {
         ConnectionRouteFilter(rawValue: state.connectionRouteFilterRaw) ?? .all
@@ -74,9 +75,25 @@ struct ConnectionsView: View {
         }
 
         if sortMode == .traffic {
-            list.sort { ($0.upload + $0.download) > ($1.upload + $1.download) }
+            list.sort { a, b in
+                let ta = a.upload + a.download
+                let tb = b.upload + b.download
+                if ta != tb { return ta > tb }
+                if a.start != b.start { return a.start > b.start }
+                return a.id < b.id
+            }
+        } else {
+            list.sort { a, b in
+                if a.start != b.start { return a.start > b.start }
+                return a.id < b.id
+            }
         }
         return list
+    }
+
+    private var isInspectedConnectionAlive: Bool {
+        guard let inspectedConnection else { return false }
+        return state.connections.contains(where: { $0.id == inspectedConnection.id })
     }
 
     private var selectedConnection: MihomoConnection? {
@@ -241,9 +258,9 @@ struct ConnectionsView: View {
                 }
             }
 
-            if state.connectionViewModeRaw == "detail", let conn = selectedConnection {
+            if state.connectionViewModeRaw == "detail", let conn = inspectedConnection {
                 Divider()
-                connectionInspector(conn)
+                connectionInspector(conn, isAlive: isInspectedConnectionAlive)
             }
 
             Divider()
@@ -273,9 +290,20 @@ struct ConnectionsView: View {
                 isSearchFocused = true
             }
         }
+        .onChange(of: selectedConnectionId) { _, newId in
+            if let newId, let match = state.connections.first(where: { $0.id == newId }) {
+                inspectedConnection = match
+            }
+        }
+        .onChange(of: state.connections) { _, newList in
+            if let currentId = inspectedConnection?.id,
+               let updated = newList.first(where: { $0.id == currentId }) {
+                inspectedConnection = updated
+            }
+        }
     }
 
-    private func connectionInspector(_ conn: MihomoConnection) -> some View {
+    private func connectionInspector(_ conn: MihomoConnection, isAlive: Bool) -> some View {
         let host = conn.displayHost
         let proc = conn.displayProcess
         let net = (conn.metadata.network ?? "TCP").uppercased()
@@ -293,9 +321,13 @@ struct ConnectionsView: View {
                     .textSelection(.enabled)
                 SCBadgePill(text: conn.chainSummary, color: chainBadgeColor(conn.chains))
                     .lineLimit(1)
+                if !isAlive {
+                    SCBadgePill(text: "已关闭", color: .orange)
+                }
                 Spacer()
                 Button {
                     selectedConnectionId = nil
+                    inspectedConnection = nil
                 } label: {
                     Image(systemName: "xmark")
                         .font(.caption2)
@@ -347,8 +379,10 @@ struct ConnectionsView: View {
                     Task {
                         await state.closeConnection(id: conn.id)
                         selectedConnectionId = nil
+                        inspectedConnection = nil
                     }
                 }
+                .disabled(!isAlive)
             }
             .controlSize(.mini)
             .buttonStyle(.bordered)

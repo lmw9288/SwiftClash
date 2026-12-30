@@ -538,24 +538,25 @@ struct ProxiesView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
-                        if let leafNode, leafNode.name != group.name {
-                            if state.isTestingNodes.contains(leafNode.name) {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Button {
-                                    Task { await state.testSingleProxyDelay(name: leafNode.name) }
-                                } label: {
-                                    DelayBadge(delay: leafNode.latestDelay, alive: leafNode.alive)
-                                }
-                                .buttonStyle(.plain)
-                                .help("点击立即重测当前节点（\(leafNode.name)）")
-                            }
-                        }
                         Spacer(minLength: 8)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+
+                if let leafNode, leafNode.name != group.name {
+                    if state.isTestingNodes.contains(leafNode.name) {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Button {
+                            Task { await state.testSingleProxyDelay(name: leafNode.name) }
+                        } label: {
+                            DelayBadge(delay: leafNode.latestDelay, alive: leafNode.alive)
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击立即重测当前节点（\(leafNode.name)）")
+                    }
+                }
 
                 if group.isSelectable {
                     let activeRegion = ProxyRegionClassifier.classify(leafNode?.name ?? group.now ?? "")
