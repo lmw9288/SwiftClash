@@ -160,6 +160,10 @@ public final class AppState {
     private var consecutiveFailoverMisses: Int = 0
     private var usageTracker = UsageTracker()
     private var lastUsageSaveDate = Date.distantPast
+    private var lastUsagePublishDate = Date.distantPast
+    private var pendingLogs: [MihomoLogEntry] = []
+    private var lastLogFlushDate = Date.distantPast
+    private var logFlushTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
     private var pendingCrashProxyCleanup = false
     private var lastConnectionsUpdate = Date.distantPast
@@ -2337,7 +2341,33 @@ public final class AppState {
     }
 
     public func clearLogs() {
+        pendingLogs.removeAll()
         logs.removeAll()
+    }
+
+    public func syncVisibleTabState() {
+        if selectedTab == .usage {
+            syncUsageSnapshotNow()
+        } else if selectedTab == .logs {
+            flushPendingLogs()
+        }
+    }
+
+    private func syncUsageSnapshotNow() {
+        usageStore = usageTracker.store
+        lastUsagePublishDate = Date()
+    }
+
+    private func flushPendingLogs() {
+        logFlushTask?.cancel()
+        logFlushTask = nil
+        guard !pendingLogs.isEmpty else { return }
+        logs.append(contentsOf: pendingLogs)
+        pendingLogs.removeAll(keepingCapacity: true)
+        if logs.count > maxLogCount {
+            logs.removeFirst(logs.count - maxLogCount)
+        }
+        lastLogFlushDate = Date()
     }
 
     public func clearUsageStats() {
@@ -2403,7 +2433,11 @@ public final class AppState {
                 self.isConnectionsStreamAlive = true
 
                 if self.usageTracker.ingest(snapshot: snap) {
-                    self.usageStore = self.usageTracker.store
+                    let now = Date()
+                    if self.selectedTab == .usage || now.timeIntervalSince(self.lastUsagePublishDate) >= 10 {
+                        self.usageStore = self.usageTracker.store
+                        self.lastUsagePublishDate = now
+                    }
                     self.saveUsageIfDue()
                 }
 
@@ -2434,6 +2468,7 @@ public final class AppState {
     private func stopStreams() {
         isLogStreamActive = false
         isConnectionsStreamAlive = false
+        flushPendingLogs()
         for task in streamTasks {
             task.cancel()
         }
@@ -2442,13 +2477,23 @@ public final class AppState {
 
     private func appendLocalLog(level: String, message: String) {
         guard !isLogsPaused else { return }
-        appendLog(MihomoLogEntry(type: level, payload: message))
+        appendLog(MihomoLogEntry(type: level, payload: message), immediate: true)
     }
 
-    private func appendLog(_ entry: MihomoLogEntry) {
-        logs.append(entry)
-        if logs.count > maxLogCount {
-            logs.removeFirst(logs.count - maxLogCount)
+    private func appendLog(_ entry: MihomoLogEntry, immediate: Bool = false) {
+        pendingLogs.append(entry)
+        if pendingLogs.count > maxLogCount {
+            pendingLogs.removeFirst(pendingLogs.count - maxLogCount)
+        }
+        let now = Date()
+        if immediate || (selectedTab == .logs && now.timeIntervalSince(lastLogFlushDate) >= 0.4) {
+            flushPendingLogs()
+        } else if selectedTab == .logs && logFlushTask == nil {
+            logFlushTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled, let self else { return }
+                self.flushPendingLogs()
+            }
         }
     }
 }
