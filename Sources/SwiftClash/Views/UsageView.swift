@@ -57,6 +57,9 @@ struct UsageView: View {
                 }
 
                 kpiGrid
+                if summary.proxyBytes + summary.directBytes > 0 {
+                    proxyDirectSplitBar
+                }
                 chartsRow
                 breakdownCard
             }
@@ -270,6 +273,45 @@ struct UsageView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
+        .background(RoundedRectangle(cornerRadius: SCTheme.cardRadius).fill(SCTheme.cardSurface))
+        .overlay(RoundedRectangle(cornerRadius: SCTheme.cardRadius).strokeBorder(SCTheme.hairline, lineWidth: 0.75))
+    }
+
+    private var proxyDirectSplitBar: some View {
+        let total = max(1, summary.proxyBytes + summary.directBytes)
+        let proxyRatio = Double(summary.proxyBytes) / Double(total)
+        let proxyPct = Int((proxyRatio * 100).rounded())
+        let directPct = 100 - proxyPct
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("代理 / 直连流量占比")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("代理 \(proxyPct)% (\(ByteFormatter.formatBytes(summary.proxyBytes)))")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.blue)
+                Text("·")
+                    .foregroundStyle(.tertiary)
+                Text("直连 \(directPct)% (\(ByteFormatter.formatBytes(summary.directBytes)))")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.green)
+            }
+            GeometryReader { geo in
+                HStack(spacing: 2) {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Color.blue.opacity(0.85))
+                        .frame(width: max(0, geo.size.width * CGFloat(proxyRatio) - 1))
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Color.green.opacity(0.80))
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .frame(height: 8)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: SCTheme.cardRadius).fill(SCTheme.cardSurface))
         .overlay(RoundedRectangle(cornerRadius: SCTheme.cardRadius).strokeBorder(SCTheme.hairline, lineWidth: 0.75))
     }

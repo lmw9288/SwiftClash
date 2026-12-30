@@ -6,6 +6,8 @@ struct SettingsView: View {
     @Bindable var state: AppState
     @State private var bypassText = ""
     @State private var portText = ""
+    @State private var delayTestURLText = ""
+    @State private var delayTimeoutMs = 5000
 
     var body: some View {
         Form {
@@ -13,12 +15,15 @@ struct SettingsView: View {
             networkSection
             tunSection
             generalSection
+            delayAndBackupSection
             shortcutsSection
         }
         .formStyle(.grouped)
         .onAppear {
             bypassText = state.settings.bypassDomains.joined(separator: "\n")
             portText = String(state.settings.mixedPort)
+            delayTestURLText = state.settings.delayTestURL
+            delayTimeoutMs = state.settings.delayTestTimeoutMs
         }
         .onChange(of: state.settings.mixedPort) { _, newValue in
             portText = String(newValue)
@@ -357,6 +362,89 @@ struct SettingsView: View {
                 Spacer()
                 Button("重启 SwiftClash") {
                     state.relaunchApp()
+                }
+            }
+        }
+    }
+
+    private var delayAndBackupSection: some View {
+        Section("测速与备份") {
+            LabeledContent("测速地址") {
+                HStack(spacing: 6) {
+                    TextField("https://www.gstatic.com/generate_204", text: $delayTestURLText)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            state.updateDelayTestConfig(url: delayTestURLText, timeoutMs: delayTimeoutMs)
+                        }
+                    Menu("预设") {
+                        Button("Google gstatic (推荐)") {
+                            delayTestURLText = "https://www.gstatic.com/generate_204"
+                        }
+                        Button("Cloudflare cp") {
+                            delayTestURLText = "https://cp.cloudflare.com/generate_204"
+                        }
+                        Button("Apple Captive") {
+                            delayTestURLText = "https://captive.apple.com/hotspot-detect.html"
+                        }
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+            }
+
+            LabeledContent("测速超时") {
+                HStack(spacing: 8) {
+                    Stepper("\(delayTimeoutMs) ms", value: $delayTimeoutMs, in: 500...15000, step: 500)
+                    Spacer()
+                    Button("保存测速配置") {
+                        state.updateDelayTestConfig(url: delayTestURLText, timeoutMs: delayTimeoutMs)
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            HStack {
+                Button("导出配置备份...") {
+                    exportBackup()
+                }
+                Button("恢复配置备份...") {
+                    importBackup()
+                }
+                Spacer()
+                Text("含规则、策略组与偏好设置")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func exportBackup() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "SwiftClash-Backup.json"
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try state.exportStateBackup(to: url)
+            } catch {
+                state.errorBanner = "导出备份失败: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func importBackup() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            Task {
+                do {
+                    try await state.importStateBackup(from: url)
+                    delayTestURLText = state.settings.delayTestURL
+                    delayTimeoutMs = state.settings.delayTestTimeoutMs
+                    portText = String(state.settings.mixedPort)
+                    bypassText = state.settings.bypassDomains.joined(separator: "\n")
+                } catch {
+                    state.errorBanner = "恢复备份失败: \(error.localizedDescription)"
                 }
             }
         }

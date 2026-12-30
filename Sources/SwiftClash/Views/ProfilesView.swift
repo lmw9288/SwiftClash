@@ -23,6 +23,13 @@ struct ProfilesView: View {
                 .buttonStyle(.borderedProminent)
 
                 Button {
+                    importSubscriptionFromClipboard()
+                } label: {
+                    Label("粘贴订阅", systemImage: "doc.on.clipboard")
+                }
+                .help("直接从剪贴板读取 http/https 订阅链接并添加")
+
+                Button {
                     importLocalYAML()
                 } label: {
                     Label("导入本地 YAML", systemImage: "square.and.arrow.down")
@@ -143,6 +150,18 @@ struct ProfilesView: View {
                         }
                     }
                     .controlSize(.small)
+
+                    Button {
+                        if let url = profile.url {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(url, forType: .string)
+                            state.showToast("已复制订阅链接")
+                        }
+                    } label: {
+                        Image(systemName: "link")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("复制订阅链接")
                 }
 
                 Button {
@@ -207,6 +226,17 @@ struct ProfilesView: View {
                 Task { await state.switchProfile(profile) }
             }
         }
+    }
+
+    private func importSubscriptionFromClipboard() {
+        let raw = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lower = raw.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else {
+            state.showToast("剪贴板中没有有效的 http/https 订阅链接")
+            return
+        }
+        Task { await state.addProfileFromURL(name: "", url: raw) }
     }
 
     private func importLocalYAML() {
@@ -382,6 +412,13 @@ private struct RuntimePreviewSheet: View {
                 Text("编译后的 runtime.yaml 预览")
                     .font(.headline)
                 Spacer()
+                Button("导出 YAML...") {
+                    let panel = NSSavePanel()
+                    panel.nameFieldStringValue = "swiftclash-runtime.yaml"
+                    if panel.runModal() == .OK, let url = panel.url {
+                        try? yaml.write(to: url, atomically: true, encoding: .utf8)
+                    }
+                }
                 Button("复制") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(yaml, forType: .string)
