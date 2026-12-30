@@ -43,12 +43,14 @@ public actor MihomoClient {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 30
+        config.urlCache = nil
         config.connectionProxyDictionary = [:]
         self.session = URLSession(configuration: config)
 
         let wsConfig = URLSessionConfiguration.ephemeral
         wsConfig.timeoutIntervalForRequest = 60 * 60 * 24
         wsConfig.timeoutIntervalForResource = 0
+        wsConfig.urlCache = nil
         wsConfig.connectionProxyDictionary = [:]
         self.wsSession = URLSession(configuration: wsConfig)
 
@@ -302,6 +304,7 @@ public actor MihomoClient {
                     return
                 }
                 let req = self.authorizedRequest(url: url)
+                let wsDecoder = JSONDecoder()
                 var backoffMs: Int = 500
 
                 while !Task.isCancelled {
@@ -324,7 +327,7 @@ public actor MihomoClient {
                                 @unknown default:
                                     continue
                                 }
-                                if let decoded = try? JSONDecoder().decode(T.self, from: data) {
+                                if let decoded = try? wsDecoder.decode(T.self, from: data) {
                                     continuation.yield(decoded)
                                 }
                             } catch {

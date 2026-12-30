@@ -524,6 +524,18 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertEqual(summary7.topProcesses.first?.name, "Antigravity")
         XCTAssertEqual(summary7.topNodes.first?.name, "US-1")
         XCTAssertEqual(summary7.topHosts.first?.name, "antigravity.google")
+
+        let day0Key = UsageStore.dateKey(for: day0)
+        let singleDay0 = tracker.store.summary(forDateKey: day0Key)
+        XCTAssertEqual(singleDay0.upload, 50)
+        XCTAssertEqual(singleDay0.download, 80)
+        XCTAssertEqual(singleDay0.proxyBytes, 100)
+        XCTAssertEqual(singleDay0.directBytes, 30)
+        XCTAssertEqual(singleDay0.topProcesses.first?.name, "Antigravity")
+
+        let emptyDay = tracker.store.summary(forDateKey: "2020-01-01")
+        XCTAssertEqual(emptyDay.total, 0)
+        XCTAssertTrue(emptyDay.topProcesses.isEmpty)
     }
 
     func testAppStorageUsageStoreRoundTrip() throws {

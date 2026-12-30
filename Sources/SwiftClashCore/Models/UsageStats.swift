@@ -231,6 +231,26 @@ public struct UsageStore: Codable, Equatable, Sendable {
             topHosts: rank(hostMap)
         )
     }
+
+    public func summary(forDateKey dateKey: String) -> UsageSummary {
+        let rec = days[dateKey] ?? DailyUsageRecord(dateKey: dateKey)
+        func rank(_ map: [String: TrafficTotals]) -> [RankedTrafficItem] {
+            map.map { RankedTrafficItem(name: $0.key, upload: $0.value.upload, download: $0.value.download) }
+                .sorted { a, b in a.total != b.total ? a.total > b.total : a.name < b.name }
+                .prefix(30)
+                .map { $0 }
+        }
+        return UsageSummary(
+            upload: rec.upload,
+            download: rec.download,
+            proxyBytes: rec.proxyBytes,
+            directBytes: rec.directBytes,
+            dailySeries: [rec],
+            topProcesses: rank(rec.byProcess),
+            topNodes: rank(rec.byNode),
+            topHosts: rank(rec.byHost)
+        )
+    }
 }
 
 public struct UsageTracker: Sendable {
