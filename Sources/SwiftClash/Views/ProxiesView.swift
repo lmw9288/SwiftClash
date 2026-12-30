@@ -539,7 +539,17 @@ struct ProxiesView: View {
                                 .lineLimit(1)
                         }
                         if let leafNode, leafNode.name != group.name {
-                            DelayBadge(delay: leafNode.latestDelay, alive: leafNode.alive)
+                            if state.isTestingNodes.contains(leafNode.name) {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Button {
+                                    Task { await state.testSingleProxyDelay(name: leafNode.name) }
+                                } label: {
+                                    DelayBadge(delay: leafNode.latestDelay, alive: leafNode.alive)
+                                }
+                                .buttonStyle(.plain)
+                                .help("点击立即重测当前节点（\(leafNode.name)）")
+                            }
                         }
                         Spacer(minLength: 8)
                     }
@@ -917,6 +927,7 @@ private struct ProxyCompactRow: View {
                         .font(.callout.weight(isSelected ? .semibold : .regular))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                        .layoutPriority(1)
                     if let nestedLeafName {
                         Text("→ \(nestedLeafName)")
                             .font(.caption2)

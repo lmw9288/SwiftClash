@@ -16,7 +16,7 @@ struct PopoverView: View {
             headerSection
             Divider()
 
-            VStack(spacing: 7) {
+            VStack(spacing: 6) {
                 if let error = state.errorBanner {
                     errorBannerView(error)
                 } else if state.coreStatus.isRunning && !state.settings.systemProxyEnabled && !state.settings.tunEnabled {
@@ -35,7 +35,7 @@ struct PopoverView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
 
             Divider()
 
@@ -58,7 +58,7 @@ struct PopoverView: View {
             Divider()
             footerSection
         }
-        .frame(width: 400, height: 580)
+        .frame(width: 420, height: 640)
         .onAppear {
             initializeExpandedGroupIfNeeded()
         }
@@ -226,14 +226,14 @@ struct PopoverView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(isOn ? .white : accent)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 24, height: 24)
                     .background(Circle().fill(isOn ? accent : accent.opacity(0.14)))
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 0.5) {
                     Text(title)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
@@ -245,8 +245,8 @@ struct PopoverView: View {
 
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5.5)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: 10)
                     .fill(isOn ? accent.opacity(0.15) : Color.secondary.opacity(0.08))

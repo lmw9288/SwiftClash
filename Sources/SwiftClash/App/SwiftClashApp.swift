@@ -237,7 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     }
 
     private func setupPopover() {
-        popover.contentSize = NSSize(width: 400, height: 580)
+        popover.contentSize = NSSize(width: 420, height: 640)
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
