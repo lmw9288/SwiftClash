@@ -8,6 +8,7 @@ struct UsageView: View {
     @State private var hoveredDayKey: String?
     @State private var selectedDayKey: String?
     @State private var breakdownSearchText = ""
+    @State private var breakdownRouteFilter = "all"
 
     private var summary: UsageSummary {
         if let selectedDayKey {
@@ -36,12 +37,32 @@ struct UsageView: View {
     }
 
     private var activeBreakdownItems: [RankedTrafficItem] {
-        let base: [RankedTrafficItem]
-        switch state.usageBreakdownTabRaw {
+        let mode = state.usageBreakdownTabRaw
+        var base: [RankedTrafficItem]
+        switch mode {
         case "node": base = summary.topNodes
         case "host": base = summary.topHosts
         default: base = summary.topProcesses
         }
+
+        if breakdownRouteFilter == "proxy" {
+            if mode == "node" {
+                base = base.filter { $0.name != "DIRECT" && $0.name != "REJECT" }
+            } else {
+                base = base.filter { $0.proxyBytes > 0 }.sorted { a, b in
+                    a.proxyBytes != b.proxyBytes ? a.proxyBytes > b.proxyBytes : a.name < b.name
+                }
+            }
+        } else if breakdownRouteFilter == "direct" {
+            if mode == "node" {
+                base = base.filter { $0.name == "DIRECT" }
+            } else {
+                base = base.filter { $0.directBytes > 0 }.sorted { a, b in
+                    a.directBytes != b.directBytes ? a.directBytes > b.directBytes : a.name < b.name
+                }
+            }
+        }
+
         let q = breakdownSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return base }
         return base.filter { $0.name.lowercased().contains(q) }
@@ -497,8 +518,16 @@ struct UsageView: View {
                 SCSearchField(
                     placeholder: "搜索应用 / 节点 / 域名...",
                     text: $breakdownSearchText,
-                    maxWidth: 200
+                    maxWidth: 185
                 )
+                Picker("流量", selection: $breakdownRouteFilter) {
+                    Text("全部").tag("all")
+                    Text("代理").tag("proxy")
+                    Text("直连").tag("direct")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 132)
                 Picker("维度", selection: $state.usageBreakdownTabRaw) {
                     Text("按应用").tag("process")
                     Text("按节点").tag("node")
@@ -532,6 +561,17 @@ struct UsageView: View {
                                     Text(displayName)
                                         .font(.callout.weight(.medium))
                                         .lineLimit(1)
+                                    if mode != "node" {
+                                        let splitTotal = item.proxyBytes + item.directBytes
+                                        if splitTotal > 0 {
+                                            if item.proxyBytes == 0 {
+                                                SCBadgePill(text: "直连", color: .green)
+                                            } else {
+                                                let pct = Int((Double(item.proxyBytes) / Double(splitTotal) * 100).rounded())
+                                                SCBadgePill(text: "代理 \(pct)%", color: .blue)
+                                            }
+                                        }
+                                    }
                                     Spacer()
                                     Text("↑ \(ByteFormatter.formatBytes(item.upload))")
                                         .foregroundStyle(SCTheme.uploadColor)
