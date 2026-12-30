@@ -116,6 +116,9 @@ struct MainWindowView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onChange(of: state.selectedTab) { _, _ in
+                    state.syncVisibleTabState()
+                }
             }
             .overlay(alignment: .bottom) {
                 if let toast = state.toastMessage {
@@ -209,6 +212,13 @@ struct MainWindowView: View {
                         Task { await state.checkExitIP() }
                     } label: {
                         Label("查询出口 IP", systemImage: "location.circle")
+                    }
+                    if let profile = state.activeProfile, profile.isRemote {
+                        Button {
+                            Task { await state.refreshProfile(profile) }
+                        } label: {
+                            Label("刷新当前订阅", systemImage: "arrow.triangle.2.circlepath")
+                        }
                     }
                     Button {
                         state.copyTerminalProxyCommand()
@@ -307,10 +317,18 @@ struct MainWindowView: View {
 
                 HStack(spacing: 5) {
                     if let ip = state.exitIP {
-                        Text(ip.displaySummary)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(ip.ip, forType: .string)
+                            state.showToast("已复制出口 IP: \(ip.ip)")
+                        } label: {
+                            Text(ip.displaySummary)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击复制出口 IP（\(ip.location)）")
                     } else {
                         Text("出口 IP 未查询")
                             .font(.caption2)

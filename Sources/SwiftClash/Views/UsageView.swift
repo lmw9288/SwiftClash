@@ -6,9 +6,21 @@ struct UsageView: View {
     @Bindable var state: AppState
     @State private var showClearConfirm = false
     @State private var hoveredDayKey: String?
+    @State private var selectedDayKey: String?
+    @State private var breakdownSearchText = ""
 
     private var summary: UsageSummary {
-        state.usageStore.summary(for: state.usageTimeRange)
+        if let selectedDayKey {
+            return state.usageStore.summary(forDateKey: selectedDayKey)
+        }
+        return state.usageStore.summary(for: state.usageTimeRange)
+    }
+
+    private var activeRangeLabel: String {
+        if let selectedDayKey {
+            return shortDateLabel(selectedDayKey)
+        }
+        return state.usageTimeRange.displayName
     }
 
     private var trendSeries: [DailyUsageRecord] {
@@ -24,11 +36,15 @@ struct UsageView: View {
     }
 
     private var activeBreakdownItems: [RankedTrafficItem] {
+        let base: [RankedTrafficItem]
         switch state.usageBreakdownTabRaw {
-        case "node": return summary.topNodes
-        case "host": return summary.topHosts
-        default: return summary.topProcesses
+        case "node": base = summary.topNodes
+        case "host": base = summary.topHosts
+        default: base = summary.topProcesses
         }
+        let q = breakdownSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return base }
+        return base.filter { $0.name.lowercased().contains(q) }
     }
 
     var body: some View {
@@ -58,6 +74,9 @@ struct UsageView: View {
         } message: {
             Text("只会清除 SwiftClash 本地统计的每日/应用/节点/域名历史，不会影响订阅本身或当前连接。")
         }
+        .onChange(of: state.usageTimeRange) { _, _ in
+            selectedDayKey = nil
+        }
     }
 
     // MARK: - Header
@@ -80,6 +99,25 @@ struct UsageView: View {
             .background(Capsule().fill(SCTheme.subtleSurface))
 
             Spacer()
+
+            if let selectedDayKey {
+                Button {
+                    self.selectedDayKey = nil
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("查看 \(shortDateLabel(selectedDayKey))")
+                            .font(.caption2.weight(.medium))
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8, weight: .bold))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.orange.opacity(0.16)))
+                    .foregroundStyle(.orange)
+                }
+                .buttonStyle(.plain)
+                .help("点击取消单日筛选，返回时间范围汇总")
+            }
 
             Picker("时间范围", selection: $state.usageTimeRange) {
                 ForEach(UsageTimeRange.allCases) { range in
@@ -128,6 +166,12 @@ struct UsageView: View {
                 )
                 if let daysLeft {
                     SCBadgePill(text: "剩 \(daysLeft) 天", color: daysLeft <= 7 ? .orange : .secondary)
+                    if daysLeft > 0 && info.remaining > 0 {
+                        SCBadgePill(
+                            text: "日均可用 \(ByteFormatter.formatBytes(info.remaining / Int64(daysLeft)))/天",
+                            color: .blue
+                        )
+                    }
                 }
 
                 Spacer()
@@ -181,7 +225,7 @@ struct UsageView: View {
             spacing: 10
         ) {
             kpiCard(
-                title: "\(state.usageTimeRange.displayName)总流量",
+                title: "\(activeRangeLabel)总流量",
                 value: ByteFormatter.formatBytes(summary.total),
                 subtitle: "↑ \(ByteFormatter.formatBytes(summary.upload))  ↓ \(ByteFormatter.formatBytes(summary.download))",
                 accent: .accentColor
@@ -244,7 +288,9 @@ struct UsageView: View {
     private var dailyTrendCard: some View {
         let series = trendSeries
         let maxVal = max(1, series.map(\.total).max() ?? 1)
-        let inspected = series.first(where: { $0.dateKey == hoveredDayKey }) ?? series.last
+        let inspected = series.first(where: { $0.dateKey == hoveredDayKey })
+            ?? series.first(where: { $0.dateKey == selectedDayKey })
+            ?? series.last
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -303,7 +349,7 @@ struct UsageView: View {
                         }
                     }
                     .onTapGesture {
-                        hoveredDayKey = (hoveredDayKey == day.dateKey) ? nil : day.dateKey
+                        selectedDayKey = (selectedDayKey == day.dateKey) ? nil : day.dateKey
                     }
                 }
             }
@@ -402,7 +448,15 @@ struct UsageView: View {
             HStack(spacing: 10) {
                 Text("流量明细排行")
                     .font(.subheadline.weight(.semibold))
+                if let selectedDayKey {
+                    SCBadgePill(text: shortDateLabel(selectedDayKey), color: .orange)
+                }
                 Spacer()
+                SCSearchField(
+                    placeholder: "搜索应用 / 节点 / 域名...",
+                    text: $breakdownSearchText,
+                    maxWidth: 200
+                )
                 Picker("维度", selection: $state.usageBreakdownTabRaw) {
                     Text("按应用").tag("process")
                     Text("按节点").tag("node")

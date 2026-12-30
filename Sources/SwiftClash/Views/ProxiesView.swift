@@ -86,6 +86,15 @@ struct ProxiesView: View {
                     .frame(width: 68)
                     .help("切换紧凑列表 / 卡片网格")
 
+                    Button {
+                        state.setSortProxiesByDelay(!state.settings.sortProxiesByDelay)
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .foregroundStyle(sortByDelay ? Color.accentColor : Color.primary)
+                    }
+                    .controlSize(.small)
+                    .help(sortByDelay ? "当前按延迟排序（点击恢复默认顺序）" : "按延迟从低到高排序")
+
                     Menu {
                         Toggle("按延迟排序", isOn: Binding(
                             get: { state.settings.sortProxiesByDelay },
@@ -219,6 +228,12 @@ struct ProxiesView: View {
         .onChange(of: state.searchFocusTick) { _, _ in
             if state.selectedTab == .proxies {
                 isSearchFocused = true
+            }
+        }
+        .onExitCommand {
+            if !state.proxySearchText.isEmpty || state.selectedProxyRegion != nil {
+                state.proxySearchText = ""
+                state.selectedProxyRegion = nil
             }
         }
     }
@@ -498,9 +513,25 @@ struct ProxiesView: View {
                             SCBadgePill(text: "自动容灾", color: .green)
                                 .help("当前节点连续无响应时自动切换到同地区最快节点")
                         }
-                        Text("\(members.count) 节点")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                        let testedMembers = members.filter { name in
+                            let n = state.proxyNodes[name]
+                            let l = n?.isGroup == true ? ProxyChainResolver.resolveLeafNode(for: name, in: state.proxyNodes) : n
+                            return l?.latestDelay != nil || l?.alive == false
+                        }
+                        if !testedMembers.isEmpty {
+                            let aliveCount = testedMembers.filter { name in
+                                let n = state.proxyNodes[name]
+                                let l = n?.isGroup == true ? ProxyChainResolver.resolveLeafNode(for: name, in: state.proxyNodes) : n
+                                return (l?.latestDelay ?? 0) > 0
+                            }.count
+                            Text("\(aliveCount)/\(members.count) 可用")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        } else {
+                            Text("\(members.count) 节点")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
                         if !chain.isEmpty {
                             Text(chain.joined(separator: " → "))
                                 .font(.caption)
