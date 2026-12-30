@@ -16,27 +16,32 @@ struct PopoverView: View {
             headerSection
             Divider()
 
-            ScrollView {
-                VStack(spacing: 7) {
-                    if let error = state.errorBanner {
-                        errorBannerView(error)
-                    } else if state.coreStatus.isRunning && !state.settings.systemProxyEnabled && !state.settings.tunEnabled {
-                        proxyNotEnabledBanner
-                    }
-
-                    modePickerSection
-                    quickToggleCards
-                    compactStatusStrip
-                    if !favoriteEntries.isEmpty || !recentEntries.isEmpty {
-                        popoverQuickSwitchBar
-                    }
-                    popoverSearchBar
-                    if availableRegionCounts.count >= 2 {
-                        popoverRegionFilterBar
-                    }
-                    proxyGroupsSection
+            VStack(spacing: 7) {
+                if let error = state.errorBanner {
+                    errorBannerView(error)
+                } else if state.coreStatus.isRunning && !state.settings.systemProxyEnabled && !state.settings.tunEnabled {
+                    proxyNotEnabledBanner
                 }
-                .padding(10)
+
+                modePickerSection
+                quickToggleCards
+                compactStatusStrip
+                if !favoriteEntries.isEmpty || !recentEntries.isEmpty {
+                    popoverQuickSwitchBar
+                }
+                popoverSearchBar
+                if availableRegionCounts.count >= 2 {
+                    popoverRegionFilterBar
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+
+            Divider()
+
+            ScrollView {
+                proxyGroupsSection
+                    .padding(10)
             }
 
             if let toast = state.toastMessage {
@@ -457,6 +462,11 @@ struct PopoverView: View {
                 TextField("搜索策略组或节点（回车切换首个）...", text: $searchText)
                     .textFieldStyle(.plain)
                     .font(.caption)
+                    .onExitCommand {
+                        if !searchText.isEmpty {
+                            searchText = ""
+                        }
+                    }
                     .onSubmit {
                         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                         guard !query.isEmpty,
