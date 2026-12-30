@@ -522,8 +522,17 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertEqual(summary7.proxyBytes, 200) // c1 total 100+100
         XCTAssertEqual(summary7.directBytes, 30) // c2 total 10+20
         XCTAssertEqual(summary7.topProcesses.first?.name, "Antigravity")
+        XCTAssertEqual(summary7.topProcesses.first?.proxyBytes, 200)
+        XCTAssertEqual(summary7.topProcesses.first?.directBytes, 0)
         XCTAssertEqual(summary7.topNodes.first?.name, "US-1")
         XCTAssertEqual(summary7.topHosts.first?.name, "antigravity.google")
+        XCTAssertEqual(summary7.topHosts.first?.proxyBytes, 200)
+
+        let legacyTotals = try? JSONDecoder().decode(TrafficTotals.self, from: Data(#"{"upload":10,"download":20}"#.utf8))
+        XCTAssertEqual(legacyTotals?.upload, 10)
+        XCTAssertEqual(legacyTotals?.download, 20)
+        XCTAssertEqual(legacyTotals?.proxyBytes, 0)
+        XCTAssertEqual(legacyTotals?.directBytes, 0)
 
         let day0Key = UsageStore.dateKey(for: day0)
         let singleDay0 = tracker.store.summary(forDateKey: day0Key)

@@ -3,19 +3,38 @@ import Foundation
 public struct TrafficTotals: Codable, Equatable, Sendable {
     public var upload: Int64
     public var download: Int64
+    public var proxyBytes: Int64
+    public var directBytes: Int64
 
-    public init(upload: Int64 = 0, download: Int64 = 0) {
+    public init(upload: Int64 = 0, download: Int64 = 0, proxyBytes: Int64 = 0, directBytes: Int64 = 0) {
         self.upload = upload
         self.download = download
+        self.proxyBytes = proxyBytes
+        self.directBytes = directBytes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.upload = try c.decodeIfPresent(Int64.self, forKey: .upload) ?? 0
+        self.download = try c.decodeIfPresent(Int64.self, forKey: .download) ?? 0
+        self.proxyBytes = try c.decodeIfPresent(Int64.self, forKey: .proxyBytes) ?? 0
+        self.directBytes = try c.decodeIfPresent(Int64.self, forKey: .directBytes) ?? 0
     }
 
     public var total: Int64 {
         upload + download
     }
 
-    public mutating func add(upload dUp: Int64, download dDown: Int64) {
+    public mutating func add(
+        upload dUp: Int64,
+        download dDown: Int64,
+        proxyBytes dProxy: Int64 = 0,
+        directBytes dDirect: Int64 = 0
+    ) {
         upload += max(0, dUp)
         download += max(0, dDown)
+        proxyBytes += max(0, dProxy)
+        directBytes += max(0, dDirect)
     }
 }
 
@@ -80,11 +99,15 @@ public struct RankedTrafficItem: Identifiable, Equatable, Sendable {
     public let name: String
     public let upload: Int64
     public let download: Int64
+    public let proxyBytes: Int64
+    public let directBytes: Int64
 
-    public init(name: String, upload: Int64, download: Int64) {
+    public init(name: String, upload: Int64, download: Int64, proxyBytes: Int64 = 0, directBytes: Int64 = 0) {
         self.name = name
         self.upload = upload
         self.download = download
+        self.proxyBytes = proxyBytes
+        self.directBytes = directBytes
     }
 
     public var total: Int64 {
@@ -198,26 +221,34 @@ public struct UsageStore: Codable, Equatable, Sendable {
             directBytes += rec.directBytes
             for (k, v) in rec.byProcess {
                 var cur = procMap[k] ?? TrafficTotals()
-                cur.add(upload: v.upload, download: v.download)
+                cur.add(upload: v.upload, download: v.download, proxyBytes: v.proxyBytes, directBytes: v.directBytes)
                 procMap[k] = cur
             }
             for (k, v) in rec.byNode {
                 var cur = nodeMap[k] ?? TrafficTotals()
-                cur.add(upload: v.upload, download: v.download)
+                cur.add(upload: v.upload, download: v.download, proxyBytes: v.proxyBytes, directBytes: v.directBytes)
                 nodeMap[k] = cur
             }
             for (k, v) in rec.byHost {
                 var cur = hostMap[k] ?? TrafficTotals()
-                cur.add(upload: v.upload, download: v.download)
+                cur.add(upload: v.upload, download: v.download, proxyBytes: v.proxyBytes, directBytes: v.directBytes)
                 hostMap[k] = cur
             }
         }
 
         func rank(_ map: [String: TrafficTotals]) -> [RankedTrafficItem] {
-            map.map { RankedTrafficItem(name: $0.key, upload: $0.value.upload, download: $0.value.download) }
-                .sorted { a, b in a.total != b.total ? a.total > b.total : a.name < b.name }
-                .prefix(30)
-                .map { $0 }
+            map.map {
+                RankedTrafficItem(
+                    name: $0.key,
+                    upload: $0.value.upload,
+                    download: $0.value.download,
+                    proxyBytes: $0.value.proxyBytes,
+                    directBytes: $0.value.directBytes
+                )
+            }
+            .sorted { a, b in a.total != b.total ? a.total > b.total : a.name < b.name }
+            .prefix(30)
+            .map { $0 }
         }
 
         return UsageSummary(
@@ -235,10 +266,18 @@ public struct UsageStore: Codable, Equatable, Sendable {
     public func summary(forDateKey dateKey: String) -> UsageSummary {
         let rec = days[dateKey] ?? DailyUsageRecord(dateKey: dateKey)
         func rank(_ map: [String: TrafficTotals]) -> [RankedTrafficItem] {
-            map.map { RankedTrafficItem(name: $0.key, upload: $0.value.upload, download: $0.value.download) }
-                .sorted { a, b in a.total != b.total ? a.total > b.total : a.name < b.name }
-                .prefix(30)
-                .map { $0 }
+            map.map {
+                RankedTrafficItem(
+                    name: $0.key,
+                    upload: $0.value.upload,
+                    download: $0.value.download,
+                    proxyBytes: $0.value.proxyBytes,
+                    directBytes: $0.value.directBytes
+                )
+            }
+            .sorted { a, b in a.total != b.total ? a.total > b.total : a.name < b.name }
+            .prefix(30)
+            .map { $0 }
         }
         return UsageSummary(
             upload: rec.upload,
@@ -288,25 +327,35 @@ public struct UsageTracker: Sendable {
             record.download += dDown
 
             let leafNode = conn.chains.first ?? "DIRECT"
+            let dTotal = dUp + dDown
+            let dProxy: Int64
+            let dDirect: Int64
             if leafNode == "DIRECT" {
-                record.directBytes += dUp + dDown
+                dProxy = 0
+                dDirect = dTotal
+                record.directBytes += dTotal
             } else if leafNode != "REJECT" {
-                record.proxyBytes += dUp + dDown
+                dProxy = dTotal
+                dDirect = 0
+                record.proxyBytes += dTotal
+            } else {
+                dProxy = 0
+                dDirect = 0
             }
 
             let proc = conn.displayProcess
             var pTot = record.byProcess[proc] ?? TrafficTotals()
-            pTot.add(upload: dUp, download: dDown)
+            pTot.add(upload: dUp, download: dDown, proxyBytes: dProxy, directBytes: dDirect)
             record.byProcess[proc] = pTot
 
             var nTot = record.byNode[leafNode] ?? TrafficTotals()
-            nTot.add(upload: dUp, download: dDown)
+            nTot.add(upload: dUp, download: dDown, proxyBytes: dProxy, directBytes: dDirect)
             record.byNode[leafNode] = nTot
 
             let host = conn.displayHost
             if host != "-" {
                 var hTot = record.byHost[host] ?? TrafficTotals()
-                hTot.add(upload: dUp, download: dDown)
+                hTot.add(upload: dUp, download: dDown, proxyBytes: dProxy, directBytes: dDirect)
                 record.byHost[host] = hTot
             }
         }
