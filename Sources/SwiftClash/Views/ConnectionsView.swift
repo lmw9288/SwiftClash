@@ -35,6 +35,7 @@ private enum ConnectionSortMode: String, CaseIterable, Identifiable {
 struct ConnectionsView: View {
     @Bindable var state: AppState
     @FocusState private var isSearchFocused: Bool
+    @State private var selectedConnectionId: String?
 
     private var routeFilter: ConnectionRouteFilter {
         ConnectionRouteFilter(rawValue: state.connectionRouteFilterRaw) ?? .all
@@ -76,6 +77,15 @@ struct ConnectionsView: View {
             list.sort { ($0.upload + $0.download) > ($1.upload + $1.download) }
         }
         return list
+    }
+
+    private var selectedConnection: MihomoConnection? {
+        guard let selectedConnectionId else { return nil }
+        return filteredConnections.first(where: { $0.id == selectedConnectionId })
+    }
+
+    private var primarySelectableGroup: String? {
+        state.orderedGroupNames.first { $0 != "GLOBAL" && (state.proxyNodes[$0]?.isSelectable ?? false) }
     }
 
     private var filteredProcessGroups: [ProcessConnectionGroup] {
@@ -171,7 +181,7 @@ struct ConnectionsView: View {
                     .padding(14)
                 }
             } else {
-                Table(filteredConnections) {
+                Table(filteredConnections, selection: $selectedConnectionId) {
                     TableColumn("目标主机") { conn in
                         Text(conn.displayHost)
                             .lineLimit(1)
@@ -231,6 +241,11 @@ struct ConnectionsView: View {
                 }
             }
 
+            if state.connectionViewModeRaw == "detail", let conn = selectedConnection {
+                Divider()
+                connectionInspector(conn)
+            }
+
             Divider()
             HStack(spacing: 12) {
                 Text("活跃连接: \(filteredConnections.count)")
@@ -258,6 +273,89 @@ struct ConnectionsView: View {
                 isSearchFocused = true
             }
         }
+    }
+
+    private func connectionInspector(_ conn: MihomoConnection) -> some View {
+        let host = conn.displayHost
+        let proc = conn.displayProcess
+        let net = (conn.metadata.network ?? "TCP").uppercased()
+        let src = [conn.metadata.sourceIP, conn.metadata.sourcePort].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ":")
+        let dst = [conn.metadata.destinationIP, conn.metadata.destinationPort].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ":")
+        let routeRule = conn.rulePayload.isEmpty ? conn.rule : "\(conn.rule)(\(conn.rulePayload))"
+        let procPath = (conn.metadata.processPath?.isEmpty == false) ? conn.metadata.processPath! : proc
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                SCBadgePill(text: net, color: .secondary)
+                Text(host)
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(1)
+                    .textSelection(.enabled)
+                SCBadgePill(text: conn.chainSummary, color: chainBadgeColor(conn.chains))
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    selectedConnectionId = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                }
+                .buttonStyle(.borderless)
+                .help("关闭详情栏")
+            }
+
+            HStack(spacing: 12) {
+                if !src.isEmpty || !dst.isEmpty {
+                    Text("\(src.isEmpty ? "-" : src) → \(dst.isEmpty ? "-" : dst)")
+                }
+                Text("规则: \(routeRule)")
+                Text("进程: \(procPath)")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+            }
+            .font(.system(size: 10.5, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+
+            HStack(spacing: 6) {
+                if host != "-" {
+                    Button("域名直连") {
+                        Task { await state.addQuickRuleFromConnection(host: host, target: "DIRECT", type: .domainSuffix) }
+                    }
+                    if let group = primarySelectableGroup {
+                        Button("域名走 \(group)") {
+                            Task { await state.addQuickRuleFromConnection(host: host, target: group, type: .domainSuffix) }
+                        }
+                    }
+                }
+                if proc != "-" {
+                    Button("进程直连") {
+                        Task { await state.addQuickRuleFromConnection(host: proc, target: "DIRECT", type: .processName) }
+                    }
+                    if let group = primarySelectableGroup {
+                        Button("进程走 \(group)") {
+                            Task { await state.addQuickRuleFromConnection(host: proc, target: group, type: .processName) }
+                        }
+                    }
+                }
+                Spacer()
+                Button("规则诊断") {
+                    state.diagnoseInRuleTester(host: host, process: proc)
+                }
+                Button("断开", role: .destructive) {
+                    Task {
+                        await state.closeConnection(id: conn.id)
+                        selectedConnectionId = nil
+                    }
+                }
+            }
+            .controlSize(.mini)
+            .buttonStyle(.bordered)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(SCTheme.subtleSurface)
     }
 
     private func chainBadgeColor(_ chains: [String]) -> Color {
