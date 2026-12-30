@@ -258,6 +258,7 @@ public final class AppState {
                         }
                     }
                     await self.refreshProxiesAndRules()
+                    self.scheduleSilentExitIPRefresh()
                 }
             },
             onWake: { [weak self] in
@@ -274,6 +275,7 @@ public final class AppState {
                         }
                     }
                     await self.refreshProxiesAndRules()
+                    self.scheduleSilentExitIPRefresh()
                 }
             }
         )
@@ -1902,14 +1904,15 @@ public final class AppState {
 
         profileAutoUpdateTask = Task { [weak self] in
             let interval = TimeInterval(hours * 3600)
+            try? await Task.sleep(for: .seconds(10))
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(900)) // check every 15 minutes
-                guard !Task.isCancelled, let self, !self.isShuttingDown else { break }
+                guard let self, !self.isShuttingDown else { break }
                 let staleRemote = self.profiles.filter { $0.isRemote && Date().timeIntervalSince($0.updatedAt) >= interval }
                 for profile in staleRemote {
                     if Task.isCancelled { break }
                     await self.refreshProfile(profile)
                 }
+                try? await Task.sleep(for: .seconds(900)) // check every 15 minutes
             }
         }
     }
@@ -2323,6 +2326,67 @@ public final class AppState {
         settings.showSpeedInMenuBar = enabled
         persistState()
         onStatusBarNeedsUpdate?()
+    }
+
+    public func updateDelayTestConfig(url: String, timeoutMs: Int) {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = URL(string: trimmed),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            errorBanner = "测速地址必须是有效的 http/https URL"
+            return
+        }
+        let clampedTimeout = min(15000, max(500, timeoutMs))
+        settings.delayTestURL = trimmed
+        settings.delayTestTimeoutMs = clampedTimeout
+        persistState()
+        errorBanner = nil
+        showToast("已保存测速配置（超时 \(clampedTimeout) ms）")
+    }
+
+    public func exportStateBackup(to url: URL) throws {
+        let state = AppPersistedState(
+            profiles: profiles,
+            activeProfileId: activeProfileId,
+            customRules: customRules,
+            customProxyGroups: customProxyGroups,
+            rawOverrideYAML: rawOverrideYAML,
+            settings: settings,
+            systemProxyWasActiveByUs: false
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(state)
+        try data.write(to: url, options: .atomic)
+        showToast("已导出配置备份")
+    }
+
+    public func importStateBackup(from url: URL) async throws {
+        let data = try Data(contentsOf: url)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let imported = try decoder.decode(AppPersistedState.self, from: data)
+        self.customRules = imported.customRules
+        self.customProxyGroups = imported.customProxyGroups
+        self.rawOverrideYAML = imported.rawOverrideYAML
+        self.settings = imported.settings
+        if !imported.profiles.isEmpty {
+            let existingById = Set(self.profiles.map(\.id))
+            for profile in imported.profiles where !existingById.contains(profile.id) {
+                self.profiles.append(profile)
+            }
+            if let importedActive = imported.activeProfileId,
+               self.profiles.contains(where: { $0.id == importedActive }) {
+                self.activeProfileId = importedActive
+            }
+        }
+        persistState()
+        onStatusBarNeedsUpdate?()
+        onActivationPolicyNeedsUpdate?()
+        onGlobalHotkeysNeedsUpdate?()
+        showToast("已恢复配置备份（规则 \(imported.customRules.count) 条）")
+        await applyConfigAndReload()
     }
 
     // MARK: - Utilities
