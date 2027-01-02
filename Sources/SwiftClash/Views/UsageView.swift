@@ -159,6 +159,14 @@ struct UsageView: View {
             }
             .controlSize(.small)
 
+            Button {
+                exportUsageCSV()
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+            }
+            .controlSize(.small)
+            .help("导出当前时间范围用量数据为 CSV")
+
             Button(role: .destructive) {
                 showClearConfirm = true
             } label: {
@@ -173,9 +181,8 @@ struct UsageView: View {
 
     private func subscriptionQuotaCard(profile: Profile, info: SubscriptionInfo) -> some View {
         let remainPct = Int((1.0 - info.usageRatio) * 100)
-        let daysLeft: Int? = info.expireDate.map { date in
-            max(0, Calendar.current.dateComponents([.day], from: Date(), to: date).day ?? 0)
-        }
+        let daysLeft = info.daysUntilExpire()
+        let isRefreshing = state.refreshingProfileIds.contains(profile.id)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -189,12 +196,16 @@ struct UsageView: View {
                     color: remainPct < 15 ? .red : (remainPct < 35 ? .orange : .green)
                 )
                 if let daysLeft {
-                    SCBadgePill(text: "剩 \(daysLeft) 天", color: daysLeft <= 7 ? .orange : .secondary)
-                    if daysLeft > 0 && info.remaining > 0 {
-                        SCBadgePill(
-                            text: "日均可用 \(ByteFormatter.formatBytes(info.remaining / Int64(daysLeft)))/天",
-                            color: .blue
-                        )
+                    if daysLeft <= 0 {
+                        SCBadgePill(text: "已过期", color: .red)
+                    } else {
+                        SCBadgePill(text: "剩 \(daysLeft) 天", color: daysLeft <= 7 ? .orange : .secondary)
+                        if info.remaining > 0 {
+                            SCBadgePill(
+                                text: "日均可用 \(ByteFormatter.formatBytes(info.remaining / Int64(daysLeft)))/天",
+                                color: .blue
+                            )
+                        }
                     }
                 }
                 if info.remaining > 0, let burnEstimate = estimatedDaysRemaining(remaining: info.remaining) {
@@ -207,21 +218,22 @@ struct UsageView: View {
                 Spacer()
 
                 if profile.isRemote {
-                    Text("更新于 \(profile.updatedAt.formatted(date: .omitted, time: .shortened))")
+                    Text("更新于 \(profile.updatedAt.formatted(.relative(presentation: .named)))")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
+                        .help(profile.updatedAt.formatted(date: .abbreviated, time: .standard))
 
                     Button {
                         Task { await state.refreshProfile(profile) }
                     } label: {
-                        if state.isRefreshingProfile {
+                        if isRefreshing {
                             ProgressView().controlSize(.mini)
                         } else {
                             Label("刷新订阅", systemImage: "arrow.clockwise")
                         }
                     }
                     .controlSize(.small)
-                    .disabled(state.isRefreshingProfile)
+                    .disabled(isRefreshing)
                 }
             }
 
@@ -683,5 +695,43 @@ struct UsageView: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
         state.showToast("已复制用量摘要")
+    }
+
+    private func exportUsageCSV() {
+        let panel = NSSavePanel()
+        let rangeTag = selectedDayKey ?? state.usageTimeRange.rawValue
+        panel.nameFieldStringValue = "swiftclash-usage-\(rangeTag).csv"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        func csvEscape(_ value: String) -> String {
+            if value.contains(",") || value.contains("\"") || value.contains("\n") {
+                return "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
+            }
+            return value
+        }
+
+        var rows: [String] = ["date,upload_bytes,download_bytes,total_bytes,proxy_bytes,direct_bytes"]
+        for day in summary.dailySeries {
+            let total = day.upload + day.download
+            rows.append("\(day.dateKey),\(day.upload),\(day.download),\(total),\(day.proxyBytes),\(day.directBytes)")
+        }
+
+        if !activeBreakdownItems.isEmpty {
+            rows.append("")
+            rows.append("category,name,upload_bytes,download_bytes,total_bytes,proxy_bytes,direct_bytes")
+            let mode = state.usageBreakdownTabRaw
+            for item in activeBreakdownItems {
+                rows.append("\(mode),\(csvEscape(item.name)),\(item.upload),\(item.download),\(item.total),\(item.proxyBytes),\(item.directBytes)")
+            }
+        }
+
+        // Prefix UTF-8 BOM so Excel opens Chinese names cleanly.
+        let content = "\u{FEFF}" + rows.joined(separator: "\n") + "\n"
+        do {
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            state.showToast("已导出用量 CSV")
+        } catch {
+            state.errorBanner = "导出 CSV 失败: \(error.localizedDescription)"
+        }
     }
 }

@@ -260,14 +260,23 @@ struct MainWindowView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("SwiftClash")
                     .font(.system(size: 13.5, weight: .semibold))
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(state.coreStatus.isRunning ? Color.green : Color.gray)
-                        .frame(width: 6, height: 6)
-                    Text(state.usingPrivilegedCore ? "特权 · \(state.settings.mixedPort)" : "端口 · \(state.settings.mixedPort)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                Button {
+                    let addr = "127.0.0.1:\(state.settings.mixedPort)"
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(addr, forType: .string)
+                    state.showToast("已复制代理地址 \(addr)")
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(state.coreStatus.isRunning ? Color.green : Color.gray)
+                            .frame(width: 6, height: 6)
+                        Text(state.usingPrivilegedCore ? "特权 · \(state.settings.mixedPort)" : "端口 · \(state.settings.mixedPort)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .buttonStyle(.plain)
+                .help("点击复制本地代理地址 127.0.0.1:\(state.settings.mixedPort)")
             }
             Spacer()
         }
