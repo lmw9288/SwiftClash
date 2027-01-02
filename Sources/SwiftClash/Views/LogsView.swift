@@ -28,6 +28,12 @@ struct LogsView: View {
         LogRouteFilter(rawValue: state.logRouteFilterRaw) ?? .all
     }
 
+    private var warningOrErrorCount: Int {
+        state.logs.reduce(0) { count, entry in
+            count + ((entry.level == .error || entry.level == .warning) ? 1 : 0)
+        }
+    }
+
     private var filteredLogs: [MihomoLogEntry] {
         let query = state.logSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return state.logs.reversed().filter { entry in
@@ -100,6 +106,23 @@ struct LogsView: View {
                     .help("复制当前筛选日志")
 
                     Button {
+                        exportFilteredLogs()
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .controlSize(.small)
+                    .disabled(filteredLogs.isEmpty)
+                    .help("导出当前筛选日志到文件")
+
+                    Button {
+                        state.openKernelLogFile()
+                    } label: {
+                        Image(systemName: "doc.text")
+                    }
+                    .controlSize(.small)
+                    .help("用默认应用打开完整内核日志文件")
+
+                    Button {
                         state.clearLogs()
                     } label: {
                         Image(systemName: "trash")
@@ -111,15 +134,21 @@ struct LogsView: View {
                 HStack(spacing: 6) {
                     ForEach(LogRouteFilter.allCases) { item in
                         let isActive = routeFilter == item
+                        let label: String = {
+                            if item == .errors && warningOrErrorCount > 0 {
+                                return "\(item.title) \(warningOrErrorCount)"
+                            }
+                            return item.title
+                        }()
                         Button {
                             state.logRouteFilterRaw = item.rawValue
                         } label: {
-                            Text(item.title)
+                            Text(label)
                                 .font(.caption2.weight(isActive ? .semibold : .regular))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 3)
-                                .background(Capsule().fill(isActive ? Color.accentColor : Color.secondary.opacity(0.11)))
-                                .foregroundStyle(isActive ? Color.white : Color.primary)
+                                .background(Capsule().fill(isActive ? (item == .errors ? Color.red : Color.accentColor) : Color.secondary.opacity(0.11)))
+                                .foregroundStyle(isActive ? Color.white : (item == .errors && warningOrErrorCount > 0 ? Color.red : Color.primary))
                         }
                         .buttonStyle(.plain)
                     }
@@ -209,5 +238,22 @@ struct LogsView: View {
             return host.isEmpty ? nil : host
         }
         return target
+    }
+
+    private func exportFilteredLogs() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "swiftclash-logs.log"
+        if panel.runModal() == .OK, let url = panel.url {
+            let text = filteredLogs.map {
+                let ts = $0.timestamp.formatted(date: .omitted, time: .standard)
+                return "\(ts) [\($0.type.uppercased())] \($0.payload)"
+            }.joined(separator: "\n")
+            do {
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                state.showToast("已导出 \(filteredLogs.count) 条日志")
+            } catch {
+                state.errorBanner = "导出日志失败: \(error.localizedDescription)"
+            }
+        }
     }
 }
