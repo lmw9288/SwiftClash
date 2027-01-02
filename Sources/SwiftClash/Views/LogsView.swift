@@ -28,10 +28,26 @@ struct LogsView: View {
         LogRouteFilter(rawValue: state.logRouteFilterRaw) ?? .all
     }
 
-    private var warningOrErrorCount: Int {
-        state.logs.reduce(0) { count, entry in
-            count + ((entry.level == .error || entry.level == .warning) ? 1 : 0)
+    private var routeCounts: (all: Int, proxy: Int, direct: Int, errors: Int) {
+        var all = 0
+        var proxy = 0
+        var direct = 0
+        var errors = 0
+        for entry in state.logs {
+            let passesLevel = entry.level.rank >= state.logMinLevel.rank
+            if passesLevel {
+                all += 1
+                if entry.payload.contains("using DIRECT") {
+                    direct += 1
+                } else if entry.payload.contains(" using "), !entry.payload.contains("using REJECT") {
+                    proxy += 1
+                }
+            }
+            if entry.level == .error || entry.level == .warning {
+                errors += 1
+            }
         }
+        return (all, proxy, direct, errors)
     }
 
     private var filteredLogs: [MihomoLogEntry] {
@@ -79,12 +95,17 @@ struct LogsView: View {
                     Spacer()
 
                     if state.isLogsPaused {
-                        Text("已暂停")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.orange.opacity(0.14)))
+                        Button {
+                            state.isLogsPaused = false
+                        } label: {
+                            Text("已暂停 · 点击继续")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.orange.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     Button {
@@ -132,14 +153,18 @@ struct LogsView: View {
                 }
 
                 HStack(spacing: 6) {
+                    let counts = routeCounts
                     ForEach(LogRouteFilter.allCases) { item in
                         let isActive = routeFilter == item
-                        let label: String = {
-                            if item == .errors && warningOrErrorCount > 0 {
-                                return "\(item.title) \(warningOrErrorCount)"
+                        let itemCount: Int = {
+                            switch item {
+                            case .all: return counts.all
+                            case .proxy: return counts.proxy
+                            case .direct: return counts.direct
+                            case .errors: return counts.errors
                             }
-                            return item.title
                         }()
+                        let label = itemCount > 0 ? "\(item.title) \(itemCount)" : item.title
                         Button {
                             state.logRouteFilterRaw = item.rawValue
                         } label: {
@@ -148,12 +173,12 @@ struct LogsView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 3)
                                 .background(Capsule().fill(isActive ? (item == .errors ? Color.red : Color.accentColor) : Color.secondary.opacity(0.11)))
-                                .foregroundStyle(isActive ? Color.white : (item == .errors && warningOrErrorCount > 0 ? Color.red : Color.primary))
+                                .foregroundStyle(isActive ? Color.white : (item == .errors && counts.errors > 0 ? Color.red : Color.primary))
                         }
                         .buttonStyle(.plain)
                     }
                     Spacer()
-                    Text("\(filteredLogs.count) 条")
+                    Text("显示 \(filteredLogs.count) 条")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -194,6 +219,10 @@ struct LogsView: View {
                             Divider()
                             Button("用规则测试器诊断 (\(host))") {
                                 state.diagnoseInRuleTester(host: host)
+                            }
+                            Button("在连接中查看 (\(host))") {
+                                state.connectionSearchText = host
+                                state.selectedTab = .connections
                             }
                             Button("仅看此主机日志") {
                                 state.logSearchText = host

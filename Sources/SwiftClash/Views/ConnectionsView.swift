@@ -109,6 +109,23 @@ struct ConnectionsView: View {
         ConnectionAggregator.groupByProcess(filteredConnections)
     }
 
+    private var liveConnectionStats: (proxyCount: Int, directCount: Int, upload: Int64, download: Int64) {
+        var proxy = 0
+        var direct = 0
+        var up: Int64 = 0
+        var down: Int64 = 0
+        for conn in filteredConnections {
+            if conn.chains.contains("DIRECT") {
+                direct += 1
+            } else if !conn.chains.contains("REJECT") {
+                proxy += 1
+            }
+            up += conn.upload
+            down += conn.download
+        }
+        return (proxy, direct, up, down)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -179,6 +196,30 @@ struct ConnectionsView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
+
+            Divider()
+
+            // Live summary strip
+            HStack(spacing: 12) {
+                let stats = liveConnectionStats
+                Text("活跃 \(filteredConnections.count) 条")
+                    .fontWeight(.medium)
+                Text("代理 \(stats.proxyCount)")
+                    .foregroundStyle(Color.accentColor)
+                Text("直连 \(stats.directCount)")
+                    .foregroundStyle(.green)
+                Spacer()
+                Text("↑ \(ByteFormatter.formatBytes(stats.upload))")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Text("↓ \(ByteFormatter.formatBytes(stats.download))")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.caption2)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 5)
+            .background(SCTheme.subtleSurface.opacity(0.6))
 
             Divider()
 
