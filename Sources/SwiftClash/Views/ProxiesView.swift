@@ -121,6 +121,13 @@ struct ProxiesView: View {
                             get: { state.settings.closeConnectionsOnProxySwitch },
                             set: { state.setCloseConnectionsOnProxySwitch($0) }
                         ))
+                        Divider()
+                        Button("重置筛选与搜索") {
+                            state.proxySearchText = ""
+                            state.selectedProxyRegion = nil
+                            state.setHideTimedOutProxies(false)
+                        }
+                        .disabled(!isFiltering && !hideTimedOut)
                     } label: {
                         Label(
                             (sortByDelay || hideTimedOut) ? "筛选*" : "筛选",
@@ -244,7 +251,7 @@ struct ProxiesView: View {
                                             .overlay(Capsule().strokeBorder(SCTheme.hairline, lineWidth: 0.6))
                                         }
                                         .buttonStyle(.plain)
-                                        .help("跳转到「\(gName)」策略组")
+                                        .help("当前 → \(leaf?.name ?? gName)（点击跳转）")
                                     }
                                 }
                                 .padding(.horizontal, 14)
@@ -253,16 +260,33 @@ struct ProxiesView: View {
                             Divider()
                         }
 
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 12) {
-                                ForEach(filteredGroupNames, id: \.self) { groupName in
-                                    if let group = state.proxyNodes[groupName] {
-                                        groupSection(group, scrollProxy: proxy)
-                                            .id("group-header::\(groupName)")
+                        if filteredGroupNames.isEmpty {
+                            ContentUnavailableView {
+                                Label("没有匹配的节点或策略组", systemImage: "magnifyingglass")
+                            } description: {
+                                Text("当前搜索、地区或「隐藏超时节点」筛选未命中任何结果。")
+                            } actions: {
+                                Button("重置筛选") {
+                                    state.proxySearchText = ""
+                                    state.selectedProxyRegion = nil
+                                    state.setHideTimedOutProxies(false)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 12) {
+                                    ForEach(filteredGroupNames, id: \.self) { groupName in
+                                        if let group = state.proxyNodes[groupName] {
+                                            groupSection(group, scrollProxy: proxy)
+                                                .id("group-header::\(groupName)")
+                                        }
                                     }
                                 }
+                                .padding(14)
                             }
-                            .padding(14)
                         }
                     }
                 }
