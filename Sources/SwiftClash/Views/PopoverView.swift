@@ -694,7 +694,11 @@ struct PopoverView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                                .frame(maxWidth: 130, alignment: .trailing)
+                                .frame(maxWidth: 120, alignment: .trailing)
+                        }
+                        if let leaf = ProxyChainResolver.resolveLeafNode(for: group.name, in: state.proxyNodes),
+                           (leaf.latestDelay != nil || leaf.alive == false) {
+                            DelayBadge(delay: leaf.latestDelay, alive: leaf.alive)
                         }
                     }
                     .contentShape(Rectangle())

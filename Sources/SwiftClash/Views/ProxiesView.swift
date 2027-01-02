@@ -232,6 +232,11 @@ struct ProxiesView: View {
                                                 Text(gName)
                                                     .font(.caption2.weight(.medium))
                                                     .lineLimit(1)
+                                                if let delay = leaf?.latestDelay, delay > 0 {
+                                                    Text("\(delay)ms")
+                                                        .font(.system(size: 9, design: .monospaced))
+                                                        .foregroundStyle(delay < 200 ? Color.green : (delay < 500 ? Color.orange : Color.red))
+                                                }
                                             }
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 3)

@@ -12,10 +12,25 @@ struct RulesView: View {
     @State private var showAddGroupSheet = false
     @State private var editingGroup: CustomProxyGroup?
     @State private var showOverrideEditor = false
+    @State private var selectedRuleTargetFilter: String? = nil
+
+    private var customRuleTargetCounts: [(target: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for rule in state.customRules {
+            let t = rule.target.isEmpty ? "RAW" : rule.target
+            counts[t, default: 0] += 1
+        }
+        return counts.sorted { a, b in a.value != b.value ? a.value > b.value : a.key < b.key }
+            .map { ($0.key, $0.value) }
+    }
 
     private var filteredCustomRules: [(index: Int, rule: CustomRule)] {
         let query = state.customRuleSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return state.customRules.enumerated().compactMap { index, rule in
+            if let targetFilter = selectedRuleTargetFilter {
+                let t = rule.target.isEmpty ? "RAW" : rule.target
+                if t != targetFilter { return nil }
+            }
             if query.isEmpty { return (index, rule) }
             let hit = rule.type.rawValue.lowercased().contains(query)
                 || rule.payload.lowercased().contains(query)
@@ -319,6 +334,26 @@ struct RulesView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
 
+                            if let liveNow = state.proxyNodes[group.name]?.now {
+                                let leaf = ProxyChainResolver.resolveLeafNode(for: liveNow, in: state.proxyNodes)
+                                Text("→ \(ProxyRegionClassifier.displayNameWithFlag(leaf?.name ?? liveNow))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+
+                            let refCount = state.customRules.filter { $0.target == group.name }.count
+                            if refCount > 0 {
+                                Button {
+                                    selectedRuleTargetFilter = group.name
+                                    state.rulesSubTabRaw = "custom"
+                                } label: {
+                                    SCBadgePill(text: "\(refCount) 条规则", color: .blue)
+                                }
+                                .buttonStyle(.plain)
+                                .help("点击查看指向「\(group.name)」的规则")
+                            }
+
                             Spacer()
 
                             Button {
@@ -403,6 +438,17 @@ struct RulesView: View {
                 .controlSize(.small)
             }
 
+            if customRuleTargetCounts.count >= 2 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        targetFilterPill(title: "全部", target: nil, count: state.customRules.count)
+                        ForEach(customRuleTargetCounts, id: \.target) { item in
+                            targetFilterPill(title: item.target, target: item.target, count: item.count)
+                        }
+                    }
+                }
+            }
+
             if state.customRules.isEmpty {
                 Text("暂无自定义规则。点击「添加规则」，或在「连接」列表右键域名一键添加。")
                     .font(.caption)
@@ -418,7 +464,7 @@ struct RulesView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
             } else {
-                let isFilteringCustom = !state.customRuleSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let isFilteringCustom = !state.customRuleSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedRuleTargetFilter != nil
                 VStack(spacing: 6) {
                     ForEach(filteredCustomRules, id: \.rule.id) { item in
                         let index = item.index
@@ -492,6 +538,28 @@ struct RulesView: View {
     }
 
     // MARK: - Optional Raw YAML Override
+
+    private func targetFilterPill(title: String, target: String?, count: Int) -> some View {
+        let isActive = selectedRuleTargetFilter == target
+        return Button {
+            withAnimation(.easeInOut(duration: 0.14)) {
+                selectedRuleTargetFilter = (isActive && target != nil) ? nil : target
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.caption2.weight(isActive ? .semibold : .regular))
+                Text("\(count)")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(isActive ? Color.white.opacity(0.85) : .secondary)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(isActive ? Color.accentColor : Color.secondary.opacity(0.11)))
+            .foregroundStyle(isActive ? Color.white : Color.primary)
+        }
+        .buttonStyle(.plain)
+    }
 
     private var overrideSection: some View {
         DisclosureGroup("高级 YAML 覆写（可选）", isExpanded: $showOverrideEditor) {
