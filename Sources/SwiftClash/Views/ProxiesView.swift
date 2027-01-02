@@ -206,15 +206,59 @@ struct ProxiesView: View {
                 emptyStateView
             } else {
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            ForEach(filteredGroupNames, id: \.self) { groupName in
-                                if let group = state.proxyNodes[groupName] {
-                                    groupSection(group, scrollProxy: proxy)
+                    VStack(spacing: 0) {
+                        if filteredGroupNames.count >= 3 && !isFiltering {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    Text("分组")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                    ForEach(filteredGroupNames, id: \.self) { gName in
+                                        let leaf = ProxyChainResolver.resolveLeafNode(for: gName, in: state.proxyNodes)
+                                        let dotColor: Color = {
+                                            if let alive = leaf?.alive { return alive ? .green : .red }
+                                            return .secondary.opacity(0.45)
+                                        }()
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.18)) {
+                                                state.expandedProxyGroups.insert(gName)
+                                                proxy.scrollTo("group-header::\(gName)", anchor: .top)
+                                            }
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Circle()
+                                                    .fill(dotColor)
+                                                    .frame(width: 5.5, height: 5.5)
+                                                Text(gName)
+                                                    .font(.caption2.weight(.medium))
+                                                    .lineLimit(1)
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(Capsule().fill(SCTheme.subtleSurface))
+                                            .overlay(Capsule().strokeBorder(SCTheme.hairline, lineWidth: 0.6))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("跳转到「\(gName)」策略组")
+                                    }
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                            }
+                            Divider()
+                        }
+
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 12) {
+                                ForEach(filteredGroupNames, id: \.self) { groupName in
+                                    if let group = state.proxyNodes[groupName] {
+                                        groupSection(group, scrollProxy: proxy)
+                                            .id("group-header::\(groupName)")
+                                    }
                                 }
                             }
+                            .padding(14)
                         }
-                        .padding(14)
                     }
                 }
             }

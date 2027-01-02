@@ -197,6 +197,12 @@ struct UsageView: View {
                         )
                     }
                 }
+                if info.remaining > 0, let burnEstimate = estimatedDaysRemaining(remaining: info.remaining) {
+                    SCBadgePill(
+                        text: burnEstimate > 365 ? "预计可用 >1 年" : "按近期用量预计 \(burnEstimate) 天",
+                        color: burnEstimate < 7 ? .red : .secondary
+                    )
+                }
 
                 Spacer()
 
@@ -649,6 +655,16 @@ struct UsageView: View {
         let parts = key.split(separator: "-")
         guard parts.count == 3 else { return key }
         return "\(parts[1])/\(parts[2])"
+    }
+
+    private func estimatedDaysRemaining(remaining: Int64) -> Int? {
+        guard remaining > 0 else { return nil }
+        let recent = state.usageStore.summary(for: .last7Days).dailySeries.filter { $0.proxyBytes > 0 }
+        guard !recent.isEmpty else { return nil }
+        let totalProxy = recent.reduce(Int64(0)) { $0 + $1.proxyBytes }
+        let avgPerDay = Double(totalProxy) / Double(recent.count)
+        guard avgPerDay > 1024 * 1024 else { return nil } // Ignore <1MB/day noise
+        return Int((Double(remaining) / avgPerDay).rounded(.down))
     }
 
     private func copyUsageSummary() {

@@ -54,6 +54,11 @@ struct MainWindowView: View {
                         SCBadgePill(text: "\(state.connections.count)")
                     } else if tab == .rules && !state.customRules.isEmpty {
                         SCBadgePill(text: "\(state.customRules.count)", color: .accentColor)
+                    } else if tab == .usage {
+                        let todayTotal = state.usageStore.summary(for: .today).total
+                        if todayTotal > 0 {
+                            SCBadgePill(text: ByteFormatter.formatCompactRate(todayTotal), color: .green)
+                        }
                     }
                 }
                 .tag(tab)
