@@ -109,6 +109,12 @@ public struct SubscriptionInfo: Codable, Equatable, Sendable {
         return Date(timeIntervalSince1970: TimeInterval(expire))
     }
 
+    public func daysUntilExpire(from referenceDate: Date = Date()) -> Int? {
+        guard let expireDate else { return nil }
+        let seconds = expireDate.timeIntervalSince(referenceDate)
+        return Int(ceil(seconds / 86_400))
+    }
+
     /// Parses Clash `Subscription-Userinfo` header, e.g.
     /// `upload=1234; download=5678; total=99999; expire=1735689600`
     public static func parse(header: String?) -> SubscriptionInfo? {
@@ -157,6 +163,9 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     public var updatedAt: Date
     public var subscriptionInfo: SubscriptionInfo?
     public var localFileName: String
+    public var nodeCount: Int?
+    public var groupCount: Int?
+    public var ruleCount: Int?
 
     public init(
         id: UUID = UUID(),
@@ -164,7 +173,10 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         url: String? = nil,
         updatedAt: Date = Date(),
         subscriptionInfo: SubscriptionInfo? = nil,
-        localFileName: String? = nil
+        localFileName: String? = nil,
+        nodeCount: Int? = nil,
+        groupCount: Int? = nil,
+        ruleCount: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -172,6 +184,9 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         self.updatedAt = updatedAt
         self.subscriptionInfo = subscriptionInfo
         self.localFileName = localFileName ?? "\(id.uuidString).yaml"
+        self.nodeCount = nodeCount
+        self.groupCount = groupCount
+        self.ruleCount = ruleCount
     }
 
     public var isRemote: Bool {

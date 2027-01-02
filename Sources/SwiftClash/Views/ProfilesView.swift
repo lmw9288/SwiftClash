@@ -11,6 +11,11 @@ struct ProfilesView: View {
     @State private var yamlDraft = ""
     @State private var showRuntimePreview = false
     @State private var runtimePreviewText = ""
+    @State private var profilePendingDelete: Profile?
+
+    private var hasRemoteProfiles: Bool {
+        state.profiles.contains(where: \.isRemote)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,6 +38,20 @@ struct ProfilesView: View {
                     importLocalYAML()
                 } label: {
                     Label("导入本地 YAML", systemImage: "square.and.arrow.down")
+                }
+
+                if hasRemoteProfiles {
+                    Button {
+                        Task { await state.refreshAllProfiles() }
+                    } label: {
+                        if state.isRefreshingProfile {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("全部更新", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                    .disabled(state.isRefreshingProfile)
+                    .help("依次更新所有远程订阅")
                 }
 
                 Spacer()
@@ -77,8 +96,8 @@ struct ProfilesView: View {
             }
         }
         .sheet(isPresented: $showAddURLSheet) {
-            AddProfileSheet { name, url in
-                Task { await state.addProfileFromURL(name: name, url: url) }
+            AddProfileSheet { name, url, viaProxy in
+                Task { await state.addProfileFromURL(name: name, url: url, viaProxy: viaProxy) }
             }
         }
         .sheet(item: $editingProfile) { profile in
@@ -101,10 +120,32 @@ struct ProfilesView: View {
         .sheet(isPresented: $showRuntimePreview) {
             RuntimePreviewSheet(yaml: runtimePreviewText)
         }
+        .confirmationDialog(
+            "确定删除订阅「\(profilePendingDelete?.name ?? "")」？",
+            isPresented: Binding(
+                get: { profilePendingDelete != nil },
+                set: { if !$0 { profilePendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除订阅", role: .destructive) {
+                if let profile = profilePendingDelete {
+                    profilePendingDelete = nil
+                    Task { await state.deleteProfile(profile) }
+                }
+            }
+            Button("取消", role: .cancel) {
+                profilePendingDelete = nil
+            }
+        } message: {
+            Text("会同时移除本地保存的 YAML 配置文件，此操作不可撤销。")
+        }
     }
 
     private func profileCard(_ profile: Profile) -> some View {
         let isActive = state.activeProfile?.id == profile.id
+        let isRefreshing = state.refreshingProfileIds.contains(profile.id)
+        let lastError = state.profileErrors[profile.id]
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
@@ -119,9 +160,19 @@ struct ProfilesView: View {
                         if isActive {
                             SCBadgePill(text: "使用中", color: .accentColor)
                         }
+                        if let nodeCount = profile.nodeCount, nodeCount > 0 {
+                            SCBadgePill(text: "\(nodeCount) 节点", color: .secondary)
+                        }
                         if let info = profile.subscriptionInfo, info.total > 0 {
                             let pct = Int((1.0 - info.usageRatio) * 100)
                             SCBadgePill(text: "剩余 \(pct)%", color: pct < 15 ? .red : .green)
+                        }
+                        if let days = profile.subscriptionInfo?.daysUntilExpire() {
+                            if days <= 0 {
+                                SCBadgePill(text: "已过期", color: .red)
+                            } else if days <= 7 {
+                                SCBadgePill(text: "剩 \(days) 天", color: .orange)
+                            }
                         }
                     }
                     Text(profile.url ?? "本地 YAML 文件")
@@ -143,51 +194,99 @@ struct ProfilesView: View {
                     Button {
                         Task { await state.refreshProfile(profile) }
                     } label: {
-                        if state.isRefreshingProfile {
+                        if isRefreshing {
                             ProgressView().controlSize(.small)
                         } else {
                             Label("更新", systemImage: "arrow.clockwise")
                         }
                     }
                     .controlSize(.small)
+                    .disabled(isRefreshing)
+                }
+
+                Menu {
+                    if profile.isRemote {
+                        Button {
+                            Task { await state.refreshProfile(profile, viaProxy: true) }
+                        } label: {
+                            Label("通过本地代理更新", systemImage: "network")
+                        }
+                        .disabled(isRefreshing || !state.coreStatus.isRunning)
+
+                        Button {
+                            if let url = profile.url {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(url, forType: .string)
+                                state.showToast("已复制订阅链接")
+                            }
+                        } label: {
+                            Label("复制订阅链接", systemImage: "link")
+                        }
+
+                        Divider()
+                    }
 
                     Button {
-                        if let url = profile.url {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(url, forType: .string)
-                            state.showToast("已复制订阅链接")
-                        }
+                        editingProfile = profile
                     } label: {
-                        Image(systemName: "link")
+                        Label("编辑名称 / 链接", systemImage: "pencil")
                     }
-                    .buttonStyle(.borderless)
-                    .help("复制订阅链接")
-                }
 
-                Button {
-                    editingProfile = profile
-                } label: {
-                    Image(systemName: "pencil")
-                }
-                .buttonStyle(.borderless)
-                .help("编辑名称或订阅链接")
+                    Button {
+                        yamlDraft = state.loadProfileYAML(for: profile)
+                        yamlEditingProfile = profile
+                    } label: {
+                        Label("查看 / 编辑原始 YAML", systemImage: "doc.text.magnifyingglass")
+                    }
 
-                Button {
-                    yamlDraft = state.loadProfileYAML(for: profile)
-                    yamlEditingProfile = profile
-                } label: {
-                    Image(systemName: "doc.text.magnifyingglass")
-                }
-                .buttonStyle(.borderless)
-                .help("查看 / 编辑原始 YAML")
+                    Button {
+                        state.revealProfileInFinder(profile)
+                    } label: {
+                        Label("在 Finder 中显示", systemImage: "folder")
+                    }
 
-                Button(role: .destructive) {
-                    Task { await state.deleteProfile(profile) }
+                    Divider()
+
+                    Button(role: .destructive) {
+                        profilePendingDelete = profile
+                    } label: {
+                        Label("删除订阅", systemImage: "trash")
+                    }
                 } label: {
-                    Image(systemName: "trash")
+                    Image(systemName: "ellipsis.circle")
+                        .font(.body)
                 }
-                .buttonStyle(.borderless)
-                .help("删除订阅")
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("更多操作")
+            }
+
+            if let lastError {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                    Text(lastError)
+                        .lineLimit(2)
+                        .foregroundStyle(.red)
+                    Spacer()
+                    if profile.isRemote {
+                        Button("重试") {
+                            Task { await state.refreshProfile(profile) }
+                        }
+                        .controlSize(.mini)
+                        if state.coreStatus.isRunning {
+                            Button("走代理重试") {
+                                Task { await state.refreshProfile(profile, viaProxy: true) }
+                            }
+                            .controlSize(.mini)
+                        }
+                    }
+                }
+                .font(.caption2)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.red.opacity(0.08)))
             }
 
             if let info = profile.subscriptionInfo, info.total > 0 {
@@ -198,7 +297,8 @@ struct ProfilesView: View {
                         Text("已用 \(ByteFormatter.formatBytes(info.used)) / 总量 \(ByteFormatter.formatBytes(info.total))（剩余 \(ByteFormatter.formatBytes(info.remaining))）")
                         Spacer()
                         if let expire = info.expireDate {
-                            Text("到期: \(expire.formatted(date: .abbreviated, time: .omitted))")
+                            let suffix = info.daysUntilExpire().map { $0 > 0 ? "（剩 \($0) 天）" : "（已过期）" } ?? ""
+                            Text("到期: \(expire.formatted(date: .abbreviated, time: .omitted))\(suffix)")
                         }
                     }
                     .font(.caption2)
@@ -206,9 +306,19 @@ struct ProfilesView: View {
                 }
             }
 
-            Text("更新于: \(profile.updatedAt.formatted(date: .abbreviated, time: .shortened))")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+            HStack(spacing: 10) {
+                Text("更新于 \(profile.updatedAt.formatted(.relative(presentation: .named)))")
+                    .help(profile.updatedAt.formatted(date: .abbreviated, time: .standard))
+                if let groupCount = profile.groupCount, groupCount > 0 {
+                    Text("· \(groupCount) 策略组")
+                }
+                if let ruleCount = profile.ruleCount, ruleCount > 0 {
+                    Text("· \(ruleCount) 规则")
+                }
+                Spacer()
+            }
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
         }
         .padding(14)
         .background(
@@ -256,11 +366,12 @@ struct ProfilesView: View {
 }
 
 private struct AddProfileSheet: View {
-    let onAdd: (String, String) -> Void
+    let onAdd: (String, String, Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var url = ""
+    @State private var viaProxy = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -273,7 +384,7 @@ private struct AddProfileSheet: View {
                     TextField("订阅链接 (https://...)", text: $url)
                         .onSubmit {
                             guard !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                            onAdd(name, url)
+                            onAdd(name, url, viaProxy)
                             dismiss()
                         }
                     Button("粘贴") {
@@ -284,6 +395,7 @@ private struct AddProfileSheet: View {
                     }
                     .controlSize(.small)
                 }
+                Toggle("通过本地代理拉取订阅", isOn: $viaProxy)
             }
             .formStyle(.grouped)
 
@@ -291,7 +403,7 @@ private struct AddProfileSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                 Button("下载并添加") {
-                    onAdd(name, url)
+                    onAdd(name, url, viaProxy)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)

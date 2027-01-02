@@ -88,7 +88,9 @@ public final class AppState {
     public var isTestingGroup: Set<String> = []
     public var isTestingNodes: Set<String> = []
     public var isTestingAllGroups: Bool = false
-    public var isRefreshingProfile: Bool = false
+    public var refreshingProfileIds: Set<UUID> = []
+    public var profileErrors: [UUID: String] = [:]
+    public var isRefreshingProfile: Bool { !refreshingProfileIds.isEmpty }
     public var isDownloadingCore: Bool = false
     public var isTestingConnectivity: Bool = false
     public var isCheckingExitIP: Bool = false
@@ -195,8 +197,18 @@ public final class AppState {
 
     private func loadPersistedState() {
         let state = storage.loadState()
-        self.profiles = state.profiles
-        self.activeProfileId = state.activeProfileId ?? state.profiles.first?.id
+        self.profiles = state.profiles.map { profile in
+            guard profile.nodeCount == nil, let yaml = storage.loadProfileYAML(for: profile) else {
+                return profile
+            }
+            let summary = SubscriptionSummary.inspect(yaml)
+            var copy = profile
+            copy.nodeCount = summary.nodeCount
+            copy.groupCount = summary.groupCount
+            copy.ruleCount = summary.ruleCount
+            return copy
+        }
+        self.activeProfileId = state.activeProfileId ?? self.profiles.first?.id
         self.customRules = state.customRules
         self.customProxyGroups = state.customProxyGroups
         self.rawOverrideYAML = state.rawOverrideYAML
@@ -2029,18 +2041,45 @@ public final class AppState {
 
     // MARK: - Profiles
 
-    public func addProfileFromURL(name: String, url: String) async {
-        isRefreshingProfile = true
-        defer { isRefreshingProfile = false }
+    private func fetchSubscriptionWithFallback(url: String, viaProxy: Bool) async throws -> FetchedSubscription {
+        if viaProxy {
+            guard await isActiveCoreListening(on: settings.mixedPort) else {
+                throw SubscriptionFetcherError.invalidURL("当前代理端口 \(settings.mixedPort) 未在监听，无法通过代理拉取")
+            }
+            return try await SubscriptionFetcher.fetch(from: url, proxyPort: settings.mixedPort)
+        }
+        do {
+            return try await SubscriptionFetcher.fetch(from: url)
+        } catch let firstError {
+            // Auto-fallback to local proxy if core is listening and direct fetch failed.
+            if coreStatus.isRunning, await isActiveCoreListening(on: settings.mixedPort) {
+                appendLocalLog(level: "info", message: "直连拉取订阅失败，尝试通过本地代理 127.0.0.1:\(settings.mixedPort) 重试…")
+                do {
+                    return try await SubscriptionFetcher.fetch(from: url, proxyPort: settings.mixedPort)
+                } catch {
+                    throw firstError
+                }
+            }
+            throw firstError
+        }
+    }
+
+    public func addProfileFromURL(name: String, url: String, viaProxy: Bool = false) async {
+        let placeholderId = UUID()
+        refreshingProfileIds.insert(placeholderId)
+        defer { refreshingProfileIds.remove(placeholderId) }
 
         do {
-            let fetched = try await SubscriptionFetcher.fetch(from: url)
+            let fetched = try await fetchSubscriptionWithFallback(url: url, viaProxy: viaProxy)
             let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
             let profile = Profile(
                 name: trimmedName.isEmpty ? (fetched.suggestedName ?? "新订阅") : trimmedName,
                 url: url.trimmingCharacters(in: .whitespacesAndNewlines),
                 updatedAt: Date(),
-                subscriptionInfo: fetched.subscriptionInfo
+                subscriptionInfo: fetched.subscriptionInfo,
+                nodeCount: fetched.summary.nodeCount,
+                groupCount: fetched.summary.groupCount,
+                ruleCount: fetched.summary.ruleCount
             )
             try storage.saveProfileYAML(fetched.yaml, for: profile)
             profiles.append(profile)
@@ -2048,7 +2087,7 @@ public final class AppState {
                 activeProfileId = profile.id
             }
             persistState()
-            showToast("订阅已添加: \(profile.name)")
+            showToast("订阅已添加: \(profile.name)（\(fetched.summary.nodeCount) 节点）")
             if activeProfileId == profile.id {
                 await applyConfigAndReload()
             }
@@ -2061,45 +2100,117 @@ public final class AppState {
         do {
             let content = try String(contentsOf: fileURL, encoding: .utf8)
             let normalized = ConfigCompiler.stripBOMAndNormalize(content)
+            let summary = SubscriptionSummary.inspect(normalized)
             let name = fileURL.deletingPathExtension().lastPathComponent
-            let profile = Profile(name: name, url: nil, updatedAt: Date())
+            let profile = Profile(
+                name: name,
+                url: nil,
+                updatedAt: Date(),
+                nodeCount: summary.nodeCount,
+                groupCount: summary.groupCount,
+                ruleCount: summary.ruleCount
+            )
             try storage.saveProfileYAML(normalized, for: profile)
             profiles.append(profile)
             activeProfileId = profile.id
             persistState()
-            showToast("已导入本地配置: \(name)")
+            showToast("已导入本地配置: \(name)（\(summary.nodeCount) 节点）")
             await applyConfigAndReload()
         } catch {
             errorBanner = "导入配置失败: \(error.localizedDescription)"
         }
     }
 
-    public func refreshProfile(_ profile: Profile) async {
+    @discardableResult
+    public func refreshProfile(_ profile: Profile, viaProxy: Bool = false) async -> Bool {
         guard let url = profile.url, !url.isEmpty else {
             showToast("本地配置无需刷新")
-            return
+            return false
         }
-        isRefreshingProfile = true
-        defer { isRefreshingProfile = false }
+        guard !refreshingProfileIds.contains(profile.id) else { return false }
+        refreshingProfileIds.insert(profile.id)
+        defer { refreshingProfileIds.remove(profile.id) }
 
         do {
-            let fetched = try await SubscriptionFetcher.fetch(from: url)
+            let fetched = try await fetchSubscriptionWithFallback(url: url, viaProxy: viaProxy)
+
+            // Validate before overwriting the saved YAML so a broken upstream response never corrupts a working profile.
+            if let binaryURL = storage.locateMihomoBinary(customPath: settings.customMihomoPath) {
+                let controllerPort = client != nil ? await client!.port : 19090
+                let controllerSecret = client != nil ? await client!.secret : "validate"
+                let compiled = ConfigCompiler.compile(
+                    baseYAML: fetched.yaml,
+                    customRules: customRules,
+                    customProxyGroups: customProxyGroups,
+                    rawOverrideYAML: rawOverrideYAML,
+                    settings: settings,
+                    controllerPort: controllerPort,
+                    controllerSecret: controllerSecret
+                )
+                let candidateURL = try storage.writeValidationConfig(compiled)
+                try await processManager.validateConfig(
+                    binaryURL: binaryURL,
+                    dataDir: storage.baseDirectory,
+                    configURL: candidateURL
+                )
+            }
+
             var updated = profile
             updated.updatedAt = Date()
             if let info = fetched.subscriptionInfo {
                 updated.subscriptionInfo = info
             }
+            updated.nodeCount = fetched.summary.nodeCount
+            updated.groupCount = fetched.summary.groupCount
+            updated.ruleCount = fetched.summary.ruleCount
             try storage.saveProfileYAML(fetched.yaml, for: updated)
             if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
                 profiles[idx] = updated
             }
+            profileErrors.removeValue(forKey: profile.id)
             persistState()
-            showToast("订阅已更新: \(updated.name)")
+            let viaLabel = viaProxy ? "（经代理）" : ""
+            showToast("订阅已更新: \(updated.name)（\(fetched.summary.nodeCount) 节点）\(viaLabel)")
             if activeProfileId == profile.id {
                 await applyConfigAndReload()
             }
+            return true
         } catch {
-            errorBanner = error.localizedDescription
+            profileErrors[profile.id] = error.localizedDescription
+            errorBanner = "\(profile.name) 更新失败: \(error.localizedDescription)"
+            appendLocalLog(level: "error", message: "订阅 \(profile.name) 更新失败: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    public func refreshAllProfiles() async {
+        let remotes = profiles.filter(\.isRemote)
+        guard !remotes.isEmpty else {
+            showToast("没有可更新的远程订阅")
+            return
+        }
+        var succeeded = 0
+        var failed = 0
+        for profile in remotes {
+            if await refreshProfile(profile) {
+                succeeded += 1
+            } else {
+                failed += 1
+            }
+        }
+        if failed == 0 {
+            showToast("全部 \(succeeded) 个订阅已更新")
+        } else {
+            showToast("更新完成：成功 \(succeeded) 个，失败 \(failed) 个")
+        }
+    }
+
+    public func revealProfileInFinder(_ profile: Profile) {
+        let url = storage.profileFileURL(for: profile)
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            showToast("配置文件不存在")
         }
     }
 
@@ -2157,8 +2268,12 @@ public final class AppState {
                 configURL: candidateURL
             )
 
+            let summary = SubscriptionSummary.inspect(normalized)
             var updated = profiles[idx]
             updated.updatedAt = Date()
+            updated.nodeCount = summary.nodeCount
+            updated.groupCount = summary.groupCount
+            updated.ruleCount = summary.ruleCount
             try storage.saveProfileYAML(normalized, for: updated)
             profiles[idx] = updated
             persistState()
@@ -2179,6 +2294,7 @@ public final class AppState {
 
     public func deleteProfile(_ profile: Profile) async {
         storage.deleteProfileYAML(for: profile)
+        profileErrors.removeValue(forKey: profile.id)
         profiles.removeAll { $0.id == profile.id }
         if activeProfileId == profile.id {
             activeProfileId = profiles.first?.id

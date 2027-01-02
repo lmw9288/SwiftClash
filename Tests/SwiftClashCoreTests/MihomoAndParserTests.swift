@@ -573,4 +573,63 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertEqual(resourceTimeout, 0)
         XCTAssertGreaterThanOrEqual(requestTimeout, 3600)
     }
+
+    func testSubscriptionSummaryInspect() {
+        let yaml = """
+        mixed-port: 7890
+        proxies:
+          - name: SG-1
+            type: ss
+          - name: US-1
+            type: ss
+            # nested field shouldn't count
+            plugin-opts:
+              - nested
+        proxy-groups:
+          - name: Proxy
+            type: select
+            proxies:
+              - SG-1
+              - US-1
+        rules:
+          - DOMAIN-SUFFIX,google.com,Proxy
+          - MATCH,DIRECT
+        """
+        let summary = SubscriptionSummary.inspect(yaml)
+        XCTAssertEqual(summary.nodeCount, 2)
+        XCTAssertEqual(summary.groupCount, 1)
+        XCTAssertEqual(summary.ruleCount, 2)
+        XCTAssertTrue(summary.isUsableConfig)
+        XCTAssertFalse(summary.hasProxyProviders)
+
+        let empty = SubscriptionSummary.inspect("mixed-port: 7890\nlog-level: info\n")
+        XCTAssertFalse(empty.isUsableConfig)
+    }
+
+    func testSubscriptionInfoDaysUntilExpire() {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let future = SubscriptionInfo(upload: 0, download: 0, total: 100, expire: Int64(base.timeIntervalSince1970 + 86_400 * 3.2))
+        XCTAssertEqual(future.daysUntilExpire(from: base), 4)
+
+        let expired = SubscriptionInfo(upload: 0, download: 0, total: 100, expire: Int64(base.timeIntervalSince1970 - 3600))
+        XCTAssertEqual(expired.daysUntilExpire(from: base), 0)
+
+        let noExpire = SubscriptionInfo(upload: 0, download: 0, total: 100, expire: nil)
+        XCTAssertNil(noExpire.daysUntilExpire(from: base))
+    }
+
+    func testSubscriptionFetcherMetadataParsing() {
+        let urlWithFragment = URL(string: "https://example.com/sub?token=abc#%E4%B8%89%E6%AF%9B%E6%9C%BA%E5%9C%BA.yaml")!
+        let plainResponse = HTTPURLResponse(url: urlWithFragment, statusCode: 200, httpVersion: nil, headerFields: [
+            "profile-update-interval": "12"
+        ])!
+        XCTAssertEqual(SubscriptionFetcher.parseSuggestedName(from: plainResponse, fallbackURL: urlWithFragment), "三毛机场")
+        XCTAssertEqual(SubscriptionFetcher.parseUpdateIntervalHours(from: plainResponse), 12)
+
+        let cdResponse = HTTPURLResponse(url: urlWithFragment, statusCode: 200, httpVersion: nil, headerFields: [
+            "Content-Disposition": "attachment; filename*=UTF-8''My%20Airport.yml"
+        ])!
+        XCTAssertEqual(SubscriptionFetcher.parseSuggestedName(from: cdResponse, fallbackURL: urlWithFragment), "My Airport")
+        XCTAssertNil(SubscriptionFetcher.parseUpdateIntervalHours(from: cdResponse))
+    }
 }
