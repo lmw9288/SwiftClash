@@ -2,23 +2,156 @@ import AppKit
 import SwiftClashCore
 import SwiftUI
 
+private enum SettingsCategory: String, CaseIterable, Identifiable {
+    case all = "全部"
+    case core = "内核"
+    case network = "网络"
+    case tun = "TUN"
+    case general = "通用"
+    case delayBackup = "测速与备份"
+    case shortcuts = "快捷键"
+
+    var id: String { rawValue }
+
+    var searchKeywords: String {
+        switch self {
+        case .all: return ""
+        case .core: return "mihomo 内核 状态 路径 github 下载 重启 停止"
+        case .network: return "端口 7890 7897 mixed allow-lan 局域网 ipv6 代理守护 日志级别 绕过 域名 bypass"
+        case .tun: return "tun 特权 helper 协议栈 dns gvisor system mixed fake-ip redir-host 进程"
+        case .general: return "开机 自启 静默 dock 伪节点 流量 顶栏 故障切换 failover 快捷键 休眠 唤醒 订阅 自动更新 数据目录 诊断 日志"
+        case .delayBackup: return "测速 地址 超时 gstatic cloudflare apple 备份 导出 恢复"
+        case .shortcuts: return "快捷键 ⌘ ⌃ ⌥"
+        }
+    }
+}
+
 struct SettingsView: View {
     @Bindable var state: AppState
+    @State private var selectedCategory: SettingsCategory = .all
+    @State private var searchText = ""
     @State private var bypassText = ""
     @State private var portText = ""
     @State private var delayTestURLText = ""
     @State private var delayTimeoutMs = 5000
+    @State private var showUninstallConfirm = false
+
+    private var trimmedSearch: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func shouldShow(_ category: SettingsCategory) -> Bool {
+        if !trimmedSearch.isEmpty {
+            return category.rawValue.lowercased().contains(trimmedSearch)
+                || category.searchKeywords.lowercased().contains(trimmedSearch)
+        }
+        return selectedCategory == .all || selectedCategory == category
+    }
+
+    private var parsedBypassLines: [String] {
+        bypassText
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private var isBypassDirty: Bool {
+        parsedBypassLines != state.settings.bypassDomains
+    }
+
+    private var isDelayDirty: Bool {
+        let trimmedURL = delayTestURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedURL != state.settings.delayTestURL || delayTimeoutMs != state.settings.delayTestTimeoutMs
+    }
+
+    private var parsedPort: Int? {
+        Int(portText.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private var isPortValid: Bool {
+        guard let port = parsedPort else { return false }
+        return (1024...65535).contains(port)
+    }
+
+    private var isPortChanged: Bool {
+        guard let port = parsedPort else { return false }
+        return port != state.settings.mixedPort
+    }
 
     var body: some View {
-        Form {
-            coreSection
-            networkSection
-            tunSection
-            generalSection
-            delayAndBackupSection
-            shortcutsSection
+        VStack(spacing: 0) {
+            // Top filter & search bar
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(SettingsCategory.allCases) { category in
+                            let isSelected = selectedCategory == category && trimmedSearch.isEmpty
+                            Button {
+                                searchText = ""
+                                selectedCategory = category
+                            } label: {
+                                Text(category.rawValue)
+                                    .font(.caption.weight(isSelected ? .semibold : .regular))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        Capsule().fill(isSelected ? Color.accentColor : SCTheme.subtleSurface)
+                                    )
+                                    .foregroundStyle(isSelected ? Color.white : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("搜索设置...", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                        .frame(width: 130)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7).fill(SCTheme.subtleSurface))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(SCTheme.hairline, lineWidth: 0.7))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            Form {
+                if shouldShow(.core) { coreSection }
+                if shouldShow(.network) { networkSection }
+                if shouldShow(.tun) { tunSection }
+                if shouldShow(.general) { generalSection }
+                if shouldShow(.delayBackup) { delayAndBackupSection }
+                if shouldShow(.shortcuts) { shortcutsSection }
+                if !trimmedSearch.isEmpty && SettingsCategory.allCases.filter({ $0 != .all }).allSatisfy({ !shouldShow($0) }) {
+                    ContentUnavailableView(
+                        "没有匹配的设置项",
+                        systemImage: "magnifyingglass",
+                        description: Text("换个关键词试试，例如「端口」「TUN」「测速」或「备份」。")
+                    )
+                }
+            }
+            .formStyle(.grouped)
         }
-        .formStyle(.grouped)
         .onAppear {
             bypassText = state.settings.bypassDomains.joined(separator: "\n")
             portText = String(state.settings.mixedPort)
@@ -30,6 +163,24 @@ struct SettingsView: View {
         }
         .onChange(of: state.settings.bypassDomains) { _, newDomains in
             bypassText = newDomains.joined(separator: "\n")
+        }
+        .onChange(of: state.settings.delayTestURL) { _, newURL in
+            delayTestURLText = newURL
+        }
+        .onChange(of: state.settings.delayTestTimeoutMs) { _, newTimeout in
+            delayTimeoutMs = newTimeout
+        }
+        .confirmationDialog(
+            "确定卸载特权核心服务？",
+            isPresented: $showUninstallConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("卸载特权服务", role: .destructive) {
+                Task { await state.uninstallTunHelper() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("卸载后将无法无密码使用 TUN 模式和 macOS 进程分流规则（PROCESS-NAME）。")
         }
     }
 
@@ -51,10 +202,33 @@ struct SettingsView: View {
             }
 
             LabeledContent("内核路径") {
-                Text(state.binaryPath ?? "未找到")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(state.binaryPath == nil ? .red : .secondary)
-                    .textSelection(.enabled)
+                HStack(spacing: 6) {
+                    Text(state.binaryPath ?? "未找到")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(state.binaryPath == nil ? .red : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    if let path = state.binaryPath {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(path, forType: .string)
+                            state.showToast("已复制内核路径")
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("复制内核路径")
+
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                        } label: {
+                            Image(systemName: "folder")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("在 Finder 中定位内核")
+                    }
+                }
             }
 
             HStack {
@@ -98,39 +272,56 @@ struct SettingsView: View {
     private var networkSection: some View {
         Section("代理端口与网络") {
             LabeledContent("混合端口 (HTTP/SOCKS5)") {
-                HStack {
-                    TextField("7890", text: $portText)
-                        .frame(width: 90)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit {
-                            guard !state.isBusyCore, !state.isBusyProxy, let port = Int(portText) else { return }
-                            Task { await state.updateMixedPort(port) }
+                VStack(alignment: .trailing, spacing: 4) {
+                    HStack(spacing: 6) {
+                        TextField("7890", text: $portText)
+                            .frame(width: 82)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit {
+                                guard !state.isBusyCore, !state.isBusyProxy, let port = parsedPort, isPortValid else { return }
+                                Task { await state.updateMixedPort(port) }
+                            }
+                        Menu("预设") {
+                            ForEach([7890, 7897, 7891, 10808], id: \.self) { preset in
+                                Button("\(preset)\(preset == state.settings.mixedPort ? " (当前)" : "")") {
+                                    portText = String(preset)
+                                }
+                            }
                         }
-                    Button {
-                        if let port = Int(portText) {
-                            Task { await state.updateMixedPort(port) }
-                        }
-                    } label: {
-                        if state.isBusyCore {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Text("应用")
-                        }
-                    }
-                    .controlSize(.small)
-                    .disabled(state.isBusyCore || state.isBusyProxy)
+                        .controlSize(.small)
+                        .fixedSize()
 
-                    Button {
-                        Task { await state.testProxyConnectivity() }
-                    } label: {
-                        if state.isTestingConnectivity {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Text("测试代理连通")
+                        Button {
+                            if let port = parsedPort {
+                                Task { await state.updateMixedPort(port) }
+                            }
+                        } label: {
+                            if state.isBusyCore {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Text("应用")
+                            }
                         }
+                        .controlSize(.small)
+                        .disabled(state.isBusyCore || state.isBusyProxy || !isPortValid || !isPortChanged)
+
+                        Button {
+                            Task { await state.testProxyConnectivity() }
+                        } label: {
+                            if state.isTestingConnectivity {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Text("测试连通")
+                            }
+                        }
+                        .controlSize(.small)
+                        .disabled(state.isTestingConnectivity)
                     }
-                    .controlSize(.small)
-                    .disabled(state.isTestingConnectivity)
+                    if !portText.isEmpty && !isPortValid {
+                        Text("请输入 1024~65535 之间的有效端口")
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                    }
                 }
             }
 
@@ -171,13 +362,18 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("系统代理绕过域名（每行一个）")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text("系统代理绕过域名（每行一个 · 共 \(parsedBypassLines.count) 条）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if isBypassDirty {
+                        SCBadgePill(text: "未保存", color: .orange)
+                    }
+                }
                 TextEditor(text: $bypassText)
                     .font(.system(.caption, design: .monospaced))
                     .frame(height: 90)
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.25)))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isBypassDirty ? Color.orange.opacity(0.6) : Color.secondary.opacity(0.25)))
                 HStack {
                     Button("从系统导入") {
                         Task { await state.importSystemBypassDomains() }
@@ -189,13 +385,12 @@ struct SettingsView: View {
                     }
                     .controlSize(.small)
                     Button("保存绕过列表") {
-                        state.settings.bypassDomains = bypassText
-                            .split(separator: "\n")
-                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                            .filter { !$0.isEmpty }
+                        state.settings.bypassDomains = parsedBypassLines
                         Task { await state.applyConfigAndReload() }
                     }
                     .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!isBypassDirty)
                 }
             }
         }
@@ -284,7 +479,7 @@ struct SettingsView: View {
 
                 if state.tunHelperStatus != .notInstalled {
                     Button("卸载特权服务", role: .destructive) {
-                        Task { await state.uninstallTunHelper() }
+                        showUninstallConfirm = true
                     }
                     .disabled(state.isManagingHelper)
                 }
@@ -352,11 +547,17 @@ struct SettingsView: View {
                 }
             }
 
-            HStack {
-                Button("在 Finder 中打开数据目录") {
+            HStack(spacing: 8) {
+                Button("运行网络诊断") {
+                    Task { await state.runNetworkDiagnostics() }
+                }
+                Button("打开内核日志") {
+                    state.openKernelLogFile()
+                }
+                Button("打开数据目录") {
                     state.revealDataDirectoryInFinder()
                 }
-                Button("复制终端代理命令") {
+                Button("复制终端代理") {
                     state.copyTerminalProxyCommand()
                 }
                 Spacer()
@@ -395,11 +596,16 @@ struct SettingsView: View {
             LabeledContent("测速超时") {
                 HStack(spacing: 8) {
                     Stepper("\(delayTimeoutMs) ms", value: $delayTimeoutMs, in: 500...15000, step: 500)
+                    if isDelayDirty {
+                        SCBadgePill(text: "未保存", color: .orange)
+                    }
                     Spacer()
                     Button("保存测速配置") {
                         state.updateDelayTestConfig(url: delayTestURLText, timeoutMs: delayTimeoutMs)
                     }
                     .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!isDelayDirty)
                 }
             }
 
