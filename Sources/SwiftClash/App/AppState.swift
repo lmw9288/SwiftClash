@@ -157,7 +157,7 @@ public final class AppState {
     private var profileAutoUpdateTask: Task<Void, Never>?
     private var exitIPRefreshTask: Task<Void, Never>?
     private var failoverTask: Task<Void, Never>?
-    private var consecutiveFailoverMisses: Int = 0
+    private var consecutiveFailoverMissesByGroup: [String: Int] = [:]
     private var usageTracker = UsageTracker()
     private var lastUsageSaveDate = Date.distantPast
     private var lastUsagePublishDate = Date.distantPast
@@ -740,7 +740,7 @@ public final class AppState {
         exitIPRefreshTask = nil
         failoverTask?.cancel()
         failoverTask = nil
-        consecutiveFailoverMisses = 0
+        consecutiveFailoverMissesByGroup.removeAll()
         saveUsageIfDue(force: true)
         stopStreams()
         if usingPrivilegedCore {
@@ -1583,7 +1583,7 @@ public final class AppState {
         } else {
             failoverTask?.cancel()
             failoverTask = nil
-            consecutiveFailoverMisses = 0
+            consecutiveFailoverMissesByGroup.removeAll()
             showToast("已关闭自动故障切换")
         }
     }
@@ -1598,7 +1598,7 @@ public final class AppState {
     private func startFailoverWatchdogIfEnabled() {
         failoverTask?.cancel()
         failoverTask = nil
-        consecutiveFailoverMisses = 0
+        consecutiveFailoverMissesByGroup.removeAll()
         guard settings.autoFailoverEnabled, coreStatus.isRunning else { return }
 
         failoverTask = Task { [weak self] in
@@ -1609,48 +1609,55 @@ public final class AppState {
                       self.coreStatus.isRunning,
                       self.settings.mode != .direct,
                       let client = self.client else { continue }
-                guard let groupName = self.orderedGroupNames.first(where: { $0 != "GLOBAL" && (self.proxyNodes[$0]?.isSelectable ?? false) }),
-                      let group = self.proxyNodes[groupName],
-                      let currentName = group.now,
-                      currentName != "DIRECT",
-                      currentName != "REJECT" else { continue }
 
-                let leaf = ProxyChainResolver.resolveLeafNode(for: currentName, in: self.proxyNodes)
-                let probeName = leaf?.name ?? currentName
-                guard probeName != "DIRECT", probeName != "REJECT" else { continue }
+                let selectableGroups = self.orderedGroupNames.filter {
+                    $0 != "GLOBAL" && (self.proxyNodes[$0]?.isSelectable ?? false)
+                }
+                for groupName in selectableGroups {
+                    guard !Task.isCancelled, !self.isShuttingDown else { break }
+                    guard let group = self.proxyNodes[groupName],
+                          let currentName = group.now,
+                          currentName != "DIRECT",
+                          currentName != "REJECT" else { continue }
 
-                do {
-                    _ = try await client.testProxyDelay(
-                        name: probeName,
-                        testURL: self.settings.delayTestURL,
-                        timeoutMs: min(4000, self.settings.delayTestTimeoutMs)
-                    )
-                    self.consecutiveFailoverMisses = 0
-                } catch {
-                    self.consecutiveFailoverMisses += 1
-                    guard self.consecutiveFailoverMisses >= 2 else { continue }
-                    self.consecutiveFailoverMisses = 0
+                    let leaf = ProxyChainResolver.resolveLeafNode(for: currentName, in: self.proxyNodes)
+                    let probeName = leaf?.name ?? currentName
+                    guard probeName != "DIRECT", probeName != "REJECT" else { continue }
 
-                    let currentRegion = ProxyRegionClassifier.classify(probeName)
-                    await self.testGroupDelay(group: groupName)
-                    let candidates = (self.proxyNodes[groupName]?.all ?? []).compactMap { name -> (name: String, delay: Int, region: ProxyRegion)? in
-                        guard name != currentName, name != "DIRECT", name != "REJECT" else { return nil }
-                        if self.settings.hideInfoNodes && ProxyNodeClassifier.isInfoNode(name) { return nil }
-                        let node = self.proxyNodes[name]
-                        let targetLeaf = node?.isGroup == true
-                            ? ProxyChainResolver.resolveLeafNode(for: name, in: self.proxyNodes)
-                            : node
-                        guard let delay = targetLeaf?.latestDelay, delay > 0 else { return nil }
-                        return (name, delay, ProxyRegionClassifier.classify(targetLeaf?.name ?? name))
+                    do {
+                        _ = try await client.testProxyDelay(
+                            name: probeName,
+                            testURL: self.settings.delayTestURL,
+                            timeoutMs: min(4000, self.settings.delayTestTimeoutMs)
+                        )
+                        self.consecutiveFailoverMissesByGroup[groupName] = 0
+                    } catch {
+                        let misses = (self.consecutiveFailoverMissesByGroup[groupName] ?? 0) + 1
+                        self.consecutiveFailoverMissesByGroup[groupName] = misses
+                        guard misses >= 2 else { continue }
+                        self.consecutiveFailoverMissesByGroup[groupName] = 0
+
+                        let currentRegion = ProxyRegionClassifier.classify(probeName)
+                        await self.testGroupDelay(group: groupName)
+                        let candidates = (self.proxyNodes[groupName]?.all ?? []).compactMap { name -> (name: String, delay: Int, region: ProxyRegion)? in
+                            guard name != currentName, name != "DIRECT", name != "REJECT" else { return nil }
+                            if self.settings.hideInfoNodes && ProxyNodeClassifier.isInfoNode(name) { return nil }
+                            let node = self.proxyNodes[name]
+                            let targetLeaf = node?.isGroup == true
+                                ? ProxyChainResolver.resolveLeafNode(for: name, in: self.proxyNodes)
+                                : node
+                            guard let delay = targetLeaf?.latestDelay, delay > 0 else { return nil }
+                            return (name, delay, ProxyRegionClassifier.classify(targetLeaf?.name ?? name))
+                        }
+                        let sameRegionBest = currentRegion == .other ? nil : candidates.filter { $0.region == currentRegion }.min(by: { $0.delay < $1.delay })
+                        guard let best = sameRegionBest ?? candidates.min(by: { $0.delay < $1.delay }) else {
+                            self.appendLocalLog(level: "warning", message: "「\(groupName)」节点 \(probeName) 连续无响应，但未找到可替代的存活节点")
+                            continue
+                        }
+                        await self.selectProxy(group: groupName, node: best.name)
+                        self.appendLocalLog(level: "warning", message: "「\(groupName)」节点 \(probeName) 连续无响应，已自动切换至 \(best.name) (\(best.delay) ms)")
+                        self.showToast("「\(groupName)」无响应，已切换至 \(best.name) (\(best.delay) ms)")
                     }
-                    let sameRegionBest = currentRegion == .other ? nil : candidates.filter { $0.region == currentRegion }.min(by: { $0.delay < $1.delay })
-                    guard let best = sameRegionBest ?? candidates.min(by: { $0.delay < $1.delay }) else {
-                        self.appendLocalLog(level: "warning", message: "当前节点 \(probeName) 连续无响应，但未找到可替代的存活节点")
-                        continue
-                    }
-                    await self.selectProxy(group: groupName, node: best.name)
-                    self.appendLocalLog(level: "warning", message: "节点 \(probeName) 连续无响应，已自动切换至 \(best.name) (\(best.delay) ms)")
-                    self.showToast("节点无响应，已自动切换至 \(best.name) (\(best.delay) ms)")
                 }
             }
         }
@@ -2404,6 +2411,17 @@ public final class AppState {
         NSWorkspace.shared.open(storage.baseDirectory)
     }
 
+    public func openKernelLogFile() {
+        let logURL = usingPrivilegedCore
+            ? URL(fileURLWithPath: TunHelperManager.logFilePath)
+            : storage.mihomoLogURL
+        if FileManager.default.fileExists(atPath: logURL.path) {
+            NSWorkspace.shared.open(logURL)
+        } else {
+            showToast("日志文件尚未生成: \(logURL.lastPathComponent)")
+        }
+    }
+
     public func clearLogs() {
         pendingLogs.removeAll()
         logs.removeAll()
@@ -2445,9 +2463,19 @@ public final class AppState {
         let now = Date()
         guard force || now.timeIntervalSince(lastUsageSaveDate) >= 15 else { return }
         lastUsageSaveDate = now
-        var pruned = usageTracker.store
-        pruned.prune()
-        try? storage.saveUsageStore(pruned)
+        let snapshot = usageTracker.store
+        let storageCopy = storage
+        if force {
+            var pruned = snapshot
+            pruned.prune()
+            try? storageCopy.saveUsageStore(pruned)
+        } else {
+            Task.detached(priority: .utility) {
+                var pruned = snapshot
+                pruned.prune()
+                try? storageCopy.saveUsageStore(pruned)
+            }
+        }
     }
 
     public func showToast(_ message: String) {
