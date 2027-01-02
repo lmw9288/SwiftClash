@@ -551,9 +551,19 @@ struct SettingsView: View {
                 Button("运行网络诊断") {
                     Task { await state.runNetworkDiagnostics() }
                 }
-                Button("打开内核日志") {
+                Button {
                     state.openKernelLogFile()
+                } label: {
+                    if let bytes = TunHelperManager.currentLogFileSizeBytes(
+                        usingPrivilegedCore: state.usingPrivilegedCore,
+                        fallbackURL: state.storage.mihomoLogURL
+                    ), bytes > 0 {
+                        Text("内核日志 (\(ByteFormatter.formatBytes(bytes)))")
+                    } else {
+                        Text("打开内核日志")
+                    }
                 }
+                .help("用默认应用打开完整内核日志文件（新装特权服务自动配置 5MB 日志轮转）")
                 Button("打开数据目录") {
                     state.revealDataDirectoryInFinder()
                 }

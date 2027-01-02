@@ -632,4 +632,11 @@ final class MihomoAndParserTests: XCTestCase {
         XCTAssertEqual(SubscriptionFetcher.parseSuggestedName(from: cdResponse, fallbackURL: urlWithFragment), "My Airport")
         XCTAssertNil(SubscriptionFetcher.parseUpdateIntervalHours(from: cdResponse))
     }
+
+    func testTunHelperNewsyslogRotationConfig() {
+        let conf = TunHelperManager.newsyslogConfContent
+        XCTAssertTrue(conf.contains(TunHelperManager.logFilePath))
+        XCTAssertTrue(conf.contains("5120"))
+        XCTAssertTrue(conf.contains("ZN"))
+    }
 }

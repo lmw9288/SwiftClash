@@ -53,6 +53,23 @@ public actor TunHelperManager {
     public static let activeConfigPath = "/Library/Application Support/SwiftClashHelper/config/runtime.yaml"
     public static let credentialsPath = "/Library/Application Support/SwiftClashHelper/config/controller.json"
     public static let logFilePath = "/var/log/swiftclash-helper.log"
+    public static let newsyslogConfPath = "/etc/newsyslog.d/com.swiftclash.helper.conf"
+
+    /// macOS `newsyslog` config that rotates `/var/log/swiftclash-helper.log` at 5 MB,
+    /// keeps 3 gzipped archives, and uses `N` (no signal) so `mihomo` isn't disturbed.
+    public static let newsyslogConfContent = """
+    # logfilename                      [owner:group]  mode  count  size(KB)  when  flags
+    /var/log/swiftclash-helper.log     root:wheel     644   3      5120      *     ZN
+    """
+
+    public static func currentLogFileSizeBytes(usingPrivilegedCore: Bool, fallbackURL: URL) -> Int64? {
+        let path = usingPrivilegedCore ? logFilePath : fallbackURL.path
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = attrs[.size] as? NSNumber else {
+            return nil
+        }
+        return size.int64Value
+    }
 
     public init() {}
 
@@ -167,6 +184,13 @@ public actor TunHelperManager {
         chown root:wheel "\(Self.logFilePath)"
         chmod 644 "\(Self.logFilePath)"
 
+        mkdir -p /etc/newsyslog.d
+        cat > "\(Self.newsyslogConfPath)" <<'EOF'
+        \(Self.newsyslogConfContent)
+        EOF
+        chown root:wheel "\(Self.newsyslogConfPath)"
+        chmod 644 "\(Self.newsyslogConfPath)"
+
         cat > "\(Self.plistPath)" <<'EOF'
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -213,7 +237,7 @@ public actor TunHelperManager {
         let script = """
         #!/bin/sh
         launchctl bootout system/\(Self.label) 2>/dev/null || true
-        rm -f "\(Self.plistPath)" "\(Self.logFilePath)"
+        rm -f "\(Self.plistPath)" "\(Self.logFilePath)" "\(Self.newsyslogConfPath)"
         rm -rf "\(Self.helperDir)"
         """
         try await runAsAdminScriptContent(script)
