@@ -295,19 +295,28 @@ struct PopoverView: View {
                             .lineLimit(1)
                         if let info = state.activeProfile?.subscriptionInfo, info.total > 0 {
                             let pct = Int((1.0 - info.usageRatio) * 100)
-                            Text("余\(pct)%")
+                            let daysLeft = info.daysUntilExpire()
+                            let isUrgent = pct < 15 || (daysLeft != nil && daysLeft! <= 7)
+                            let suffix: String = {
+                                guard let daysLeft else { return "" }
+                                if daysLeft <= 0 { return " · 已过期" }
+                                if daysLeft <= 7 { return " · 剩\(daysLeft)天" }
+                                return ""
+                            }()
+                            Text("余\(pct)%\(suffix)")
                                 .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(pct < 15 ? .red : .secondary)
+                                .foregroundStyle(isUrgent ? .red : .secondary)
                         }
                     }
                 }
                 .menuStyle(.borderlessButton)
 
                 if let profile = state.activeProfile, profile.isRemote {
+                    let isRefreshing = state.refreshingProfileIds.contains(profile.id)
                     Button {
                         Task { await state.refreshProfile(profile) }
                     } label: {
-                        if state.isRefreshingProfile {
+                        if isRefreshing {
                             ProgressView().controlSize(.mini)
                         } else {
                             Image(systemName: "arrow.clockwise")
@@ -316,7 +325,7 @@ struct PopoverView: View {
                         }
                     }
                     .buttonStyle(.borderless)
-                    .disabled(state.isRefreshingProfile)
+                    .disabled(isRefreshing)
                     .help("更新当前订阅")
                 }
             }
@@ -849,6 +858,11 @@ struct PopoverView: View {
             Spacer()
 
             Menu {
+                Button("一键网络诊断") {
+                    openDashboard(.connections)
+                    Task { await state.runNetworkDiagnostics() }
+                }
+                Divider()
                 Button("重启内核") {
                     Task { await state.restartCore() }
                 }
