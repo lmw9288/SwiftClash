@@ -235,6 +235,28 @@ struct RulesView: View {
                 .disabled(state.isProbingRoute || RuleTester.normalizeHost(state.ruleTestQuery).isEmpty)
             }
 
+            HStack(spacing: 6) {
+                Text("常用:")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                ForEach(["antigravity.google", "chatgpt.com", "vercel.com", "unisat.io", "byteplus.com"], id: \.self) { host in
+                    Button {
+                        state.ruleTestQuery = host
+                        runLiveRouteProbe()
+                    } label: {
+                        Text(host)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(SCTheme.subtleSurface))
+                            .overlay(Capsule().strokeBorder(SCTheme.hairline, lineWidth: 0.6))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(state.isProbingRoute)
+                }
+                Spacer()
+            }
+
             if !state.liveRuleProbeHost.isEmpty && state.liveRuleProbeHost == RuleTester.normalizeHost(state.ruleTestQuery) {
                 HStack(spacing: 8) {
                     SCBadgePill(text: "内核实测", color: .green, filled: true)
@@ -247,6 +269,23 @@ struct RulesView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(state.liveRuleProbeChain.contains("DIRECT") ? Color.green : Color.accentColor)
                     Spacer()
+                    Button {
+                        let summary = "\(state.liveRuleProbeHost) → \(state.liveRuleProbeRule) → \(state.liveRuleProbeChain.joined(separator: " → "))"
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(summary, forType: .string)
+                        state.showToast("已复制实测结果")
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("复制实测结果")
+
+                    Button("查看日志") {
+                        state.logSearchText = state.liveRuleProbeHost
+                        state.selectedTab = .logs
+                    }
+                    .controlSize(.mini)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
